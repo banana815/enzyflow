@@ -1,5 +1,6 @@
 """Device services must remain usable without the other device or dependencies."""
 from http.client import HTTPConnection
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -7,12 +8,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
-from tools.launch_webcontrol import validate_service
+from tools.launch_webcontrol import open_browser, validate_service
 from webcontrol.controller import Controller
 from webcontrol.demo import DemoTransport
 from webcontrol.server import LocalServer
 from webcontrol.spectrometer import Spectrometer
+from webcontrol.spectrometer_restart import stop_previous
 from webcontrol.spectrometer_server import SpectrometerServer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,6 +116,13 @@ class ServiceIsolationTests(unittest.TestCase):
         self.assertEqual(request(self.motor, 'GET', '/api/state')[0], 200)
         self.assertEqual(request(self.motor, 'POST', '/api/claim', {'client_id': 'test'})[0], 202)
 
+    def test_restart_refuses_motor_port_before_inspecting_processes(self):
+        with patch('webcontrol.spectrometer_restart._run') as run:
+            with self.assertRaisesRegex(RuntimeError, '其他服务'):
+                stop_previous(self.motor.server_port)
+            run.assert_not_called()
+        self.assertEqual(request(self.motor, 'GET', '/api/health')[0], 200)
+
     def test_stopping_motor_keeps_spectrum_alive(self):
         self.motor.shutdown()
         self.motor.server_close()
@@ -122,6 +132,22 @@ class ServiceIsolationTests(unittest.TestCase):
 
 
 class LaunchIsolationTests(unittest.TestCase):
+    def test_browser_opener_is_selected_by_platform(self):
+        url = 'http://127.0.0.1:8766/'
+        for platform, opener in (('darwin', 'open'), ('linux', 'xdg-open')):
+            with self.subTest(platform=platform), \
+                    patch('tools.launch_webcontrol.sys.platform', platform), \
+                    patch('tools.launch_webcontrol.subprocess.Popen') as launch:
+                open_browser(url)
+                self.assertEqual(launch.call_args.args[0], [opener, url])
+
+    def test_missing_browser_opener_prints_manual_url(self):
+        url = 'http://127.0.0.1:8766/'
+        with patch('tools.launch_webcontrol.subprocess.Popen', side_effect=FileNotFoundError), \
+                patch('sys.stderr', new_callable=StringIO) as stderr:
+            open_browser(url)
+        self.assertIn(url, stderr.getvalue())
+
     def test_launcher_rejects_legacy_or_wrong_device_or_demo(self):
         for current in ({'demo': False}, {'service': 'spectrometer', 'demo': False},
                         {'service': 'motor', 'demo': True}):

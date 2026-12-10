@@ -40,6 +40,11 @@ def validate(value):
             a['lead_mm'] not in (2, 4) or type(a['lead_mm']) is bool or
             type(a['forward_sign']) is not int or a['forward_sign'] not in (-1, 1)):
             raise ValueError('位置记录超出机械范围或方向导程无效')
+    counts = value.get('encoder_counts')
+    if counts is not None and (not isinstance(counts, dict)
+            or set(counts) != {str(axis['id']) for axis in axes}
+            or any(type(count) is not int or not -2147483648 <= count <= 2147483647 for count in counts.values())):
+        raise ValueError('位置记录的编码器计数无效')
     geometry = value.get('geometry', {})
     references = value.get('reference_positions', {})
     if not isinstance(references, dict) or any(

@@ -267,8 +267,8 @@ class ThreeAxes:
                 if ident in plans or axis.reference is None:
                     raise ValueError('并行轴重复或未标定')
                 delta, rpm = number(move['delta_mm']), move['rpm']
-                if type(rpm) is not int or not 3 <= rpm <= 30:
-                    raise ValueError('转速必须为3..30rpm整数')
+                if type(rpm) is not int or not MotorBus.MIN_RPM <= rpm <= MotorBus.MAX_RPM:
+                    raise ValueError('转速必须为%d..%d rpm的整数' % (MotorBus.MIN_RPM, MotorBus.MAX_RPM))
                 if not MIN_JOG_MM <= abs(delta) <= axis.max_jog_mm:
                     raise ValueError('并行段超出单步距离限制')
                 before = self._stable(ident)

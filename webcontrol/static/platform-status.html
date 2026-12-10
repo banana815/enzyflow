@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="enzyflow-token" content="__ENZYFLOW_TOKEN__">
+  <meta name="theme-color" content="#102f2d">
+  <title>Enzyflow · 实验状态台</title>
+  <link rel="stylesheet" href="/static/platform.css">
+</head>
+<body>
+<header class="platform-header">
+  <div class="header-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><path d="M7 27V9M14 27V15M21 27V12M28 27V18"/><path d="M4 21h28M4 13h28" opacity=".45"/></svg>
+      <span><span class="brand-title">enzyflow<span class="brand-sub">ALL-IN-ONE LAB</span></span></span>
+    </a>
+    <nav class="platform-nav" aria-label="控制台">
+      <a href="/setup">01 · Setup</a>
+      <a class="active" href="/status">02 · 状态台</a>
+      <a href="/analysis">03 · 数据处理</a>
+    </nav>
+    <div class="header-side"><span id="platform-mode">独立平台 · 本机</span><span class="demo-flag hidden" id="demo-flag">DEMO</span></div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="notice hidden" id="platform-error" role="alert"></div>
+  <div class="page-head">
+    <div><div class="eyebrow">Status / Reaction & Residence</div><h1>反应状态台<span class="heading-dot">.</span></h1><p class="sub">同一固定检测点，用三档流量改变停留时间；pH 来自 BTB 双峰，进度来自脲酶平衡反演。</p></div>
+    <div class="badge" id="status-ready">等待平台状态</div>
+  </div>
+
+  <section class="status-strip">
+    <div class="stat"><span class="label">电机</span><strong id="status-motor">—</strong><small id="status-motor-detail">未连接</small></div>
+    <div class="stat"><span class="label">光谱仪</span><strong id="status-spectrum">—</strong><small id="status-spectrum-detail">未连接</small></div>
+    <div class="stat"><span class="label">BTB pH</span><strong id="status-ph">—</strong><small id="status-ph-detail">等待有效光谱</small></div>
+    <div class="stat"><span class="label">尿素转化率 α</span><strong id="status-alpha">—</strong><small id="status-alpha-detail">由实测 pH 反演</small></div>
+  </section>
+
+  <div class="grid sidebar">
+    <div class="grid">
+      <details class="panel">
+        <summary class="panel-h"><strong>反应设置</strong></summary>
+        <div class="panel-b">
+          <div class="fields">
+            <div class="field"><label for="reaction-c0">初始尿素 C₀ mM</label><input id="reaction-c0" type="number" min="0.0001" step="0.1"></div>
+            <div class="field"><label for="reaction-p0">初始 pH</label><input id="reaction-p0" type="number" min="0" max="14" step="0.01"></div>
+            <div class="field"><label for="reaction-cp">总磷酸盐 mM</label><input id="reaction-cp" type="number" min="0" step="0.1"></div>
+            <div class="field"><label for="reaction-ch">HEPES mM</label><input id="reaction-ch" type="number" min="0" step="0.1"></div>
+            <div class="field"><label for="reaction-cb">BTB µM</label><input id="reaction-cb" type="number" min="0" step="1"></div>
+            <div class="field"><label for="reaction-mw">BTB 分子量 g/mol</label><input id="reaction-mw" type="number" min="1" step="0.01"></div>
+            <div class="field"><label for="reaction-n0">初始总氨 mM</label><input id="reaction-n0" type="number" min="0" step="0.01"></div>
+            <div class="field"><label for="reaction-d0">初始无机碳 mM</label><input id="reaction-d0" type="number" min="0" step="0.01"></div>
+          </div>
+          <details class="mt"><summary>平衡常数 pKa（高级）</summary><div class="fields three mt" id="reaction-constants"></div></details>
+          <div class="actions"><button class="button primary" id="reaction-save">保存反应信息</button></div>
+        </div>
+      </details>
+
+      <details class="panel">
+        <summary class="panel-h"><strong>管路与检测体积设置</strong></summary>
+        <div class="panel-b">
+          <div class="fields">
+            <div class="field"><label for="tube-pre">毛细管前体积 µL</label><input id="tube-pre" type="number" min="0" step="1"></div>
+            <div class="field"><label for="tube-id">毛细管内径 mm</label><input id="tube-id" type="number" min="0.01" step="0.01"></div>
+            <div class="field"><label for="tube-length">毛细管长度 mm</label><input id="tube-length" type="number" min="0" step="1"></div>
+            <div class="field"><label for="tube-position">毛细管入口到检测点的实际管长 mm</label><input id="tube-position" type="number" min="0" step="1"></div>
+          </div>
+          <div class="actions"><button class="button primary" id="tube-save">保存管路信息</button></div>
+          <div class="metric-hero mt">
+            <div class="stat"><span class="label">检测体积</span><strong id="tube-volume">—</strong><small id="tube-capillary-volume">µL</small></div>
+            <div class="stat"><span class="label">当前流量</span><strong id="tube-flow">—</strong><small>mL/min · 两轴合计</small></div>
+            <div class="stat"><span class="label">当前停留时间</span><strong id="tube-residence">—</strong><small>固定点 · 秒</small></div>
+          </div>
+          <p class="sub warn-text" id="tube-warning" hidden></p>
+        </div>
+      </details>
+
+      <section class="panel">
+        <div class="panel-h"><div><h2>三档流量与推进</h2><p>同一固定点，不同流量对应不同停留时间；切换后自动重算固定点进度条件。</p></div><span class="badge" id="run-state">未运行</span></div>
+        <div class="panel-b">
+          <div class="fields three" id="speed-cards"></div>
+          <div class="fields mt">
+            <div class="field"><label for="run-volume">两支合计推进体积 mL（三档模式为上限）</label><input id="run-volume" type="number" min="0.001" max="32" step="any"></div>
+            <div class="field"><label for="run-auto-record">单段自动记录间隔 s（0 关闭）</label><input id="run-auto-record" type="number" min="0" max="3600" step="1"></div>
+          </div>
+          <p class="sub" id="run-pump-limits">单支最多 16 mL，两支合计最多 32 mL。</p>
+          <div class="field mt"><label for="run-mode">注射与采样模式</label>
+            <select id="run-mode">
+              <option value="single">单段采样 · 使用选中的速度</option>
+              <option value="sequence">三段连续注射 · 依次使用速度 1、2、3</option>
+            </select>
+          </div>
+          <section class="mt" id="run-sequence" hidden aria-label="三档注射计划瀑布图">
+            <div class="fields">
+              <div class="field"><label for="run-stabilize">每档稳定等待 s</label><input id="run-stabilize" type="number" min="2" max="300" step="1"></div>
+              <div class="field"><label for="run-sample" id="run-sample-label">每档最短采样窗口 s</label><input id="run-sample" type="number" min="5" max="600" step="1"></div>
+            </div>
+            <h3>计划瀑布图</h3>
+            <p class="sub" id="run-sequence-note"></p>
+            <div id="run-waterfall"></div>
+            <label class="check"><input id="run-scan-long" type="checkbox"><span>每档移动长轴，停稳后测量 100、140、180 mm 三点</span></label>
+            <p class="sub" id="run-scan-note"></p>
+            <div class="fields three" id="run-scan-lengths" hidden>
+              <div class="field"><label for="run-scan-length-0">100 mm 测点：入口到测点的实际管长 mm</label><input id="run-scan-length-0" type="number" min="0" step="any"></div>
+              <div class="field"><label for="run-scan-length-1">140 mm 测点：入口到测点的实际管长 mm</label><input id="run-scan-length-1" type="number" min="0" step="any"></div>
+              <div class="field"><label for="run-scan-length-2">180 mm 测点：入口到测点的实际管长 mm</label><input id="run-scan-length-2" type="number" min="0" step="any"></div>
+            </div>
+            <label class="check"><input id="run-plan-confirm" type="checkbox"><span>已核对三档注射计划、清水基线和长轴运动路径</span></label>
+          </section>
+          <label class="check mt"><input id="run-confirm" type="checkbox"><span>已核对两根注射器的方向、剩余行程、管路和废液接收</span></label>
+          <div class="actions">
+            <button class="button primary" id="run-start">开始注射运行</button>
+            <button class="button" id="run-pause" disabled>暂停注射</button>
+            <button class="button" id="run-resume" hidden disabled>续推剩余行程</button>
+            <button class="button quiet" id="run-stop">结束注射</button>
+            <button class="button" id="run-record">记录当前固定点</button>
+            <button class="button danger" id="status-estop">急停三轴</button>
+          </div>
+          <p class="sub" id="run-start-feedback" role="status" aria-live="polite" hidden></p>
+          <label class="check mt" id="run-resume-check" hidden><input id="run-resume-confirm" type="checkbox"><span>管路未改动，已核对两根注射器与剩余行程</span></label>
+          <p class="sub" id="run-hint">开始前请确认两根短轴已建立位置基准，注射器方向与剩余行程正确。</p>
+          <section class="mt" id="status-recovery" aria-label="急停恢复" hidden>
+            <p class="warn-text" id="status-recovery-note" role="status"></p>
+            <div class="actions">
+              <button class="button" id="status-recovery-connect" hidden>重新连接控制板</button>
+              <label class="check"><input id="status-recovery-confirm" type="checkbox"><span>已现场确认三轴停稳、故障已排除，并允许恢复驱动力</span></label>
+              <button class="button" id="status-recovery-clear" disabled>解除急停并验证驱动</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><div><h2>电机状态</h2><p>只显示本平台控制器；原 8765 工作台不受影响。</p></div><span class="badge" id="motor-job">空闲</span></div>
+        <div class="panel-b">
+          <div class="table-wrap"><table class="data"><thead><tr><th>轴</th><th>位置</th><th>状态</th><th>泵</th></tr></thead><tbody id="status-axis-rows"></tbody></table></div>
+          <p class="sub mt" id="motor-events"></p>
+          <div class="hr"></div>
+          <h3>回程、预加载与定位</h3>
+          <div class="actions">
+            <label class="check"><input id="status-short-confirm" type="checkbox"><span>已核对回程；注射器已卸压/解除</span></label>
+            <button class="button" id="status-short-home" disabled>两短轴回 30 mm</button>
+          </div>
+          <div class="actions">
+            <label class="check"><input id="status-long-home-confirm" type="checkbox"><span>已核对长轴回 100 mm 的路径</span></label>
+            <button class="button" id="status-long-home" disabled>长轴回 100 mm</button>
+          </div>
+          <div class="actions">
+            <label class="check"><input id="status-preload-confirm" type="checkbox"><span>已换液，两根注射器已固定，管路畅通且可接收排液</span></label>
+            <button class="button" id="status-short-preload" disabled>两短轴预加载到 48 mm（30 rpm）</button>
+          </div>
+          <div class="actions">
+            <button class="button" id="position-pause" disabled>暂停定位</button>
+            <label class="check"><input id="position-resume-confirm" type="checkbox"><span id="position-resume-label">已核对路径，可继续原目标</span></label>
+            <button class="button" id="position-resume" disabled>继续定位</button>
+            <button class="button quiet" id="position-cancel" disabled>取消剩余定位</button>
+          </div>
+          <p class="sub" id="position-plan-message" role="status"></p>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="panel">
+        <div class="panel-h"><div><h2>长轴位置与归一化基线</h2><p id="status-long-current">当前位置：—</p></div><span class="badge" id="background-active">背景 —</span></div>
+        <div class="panel-b">
+          <div class="inline">
+            <label for="status-long-target">长轴目标 mm</label><input id="status-long-target" type="number" step="any">
+            <label class="check"><input id="status-long-confirm" type="checkbox"><span>已核对长轴路径和目标</span></label>
+            <button class="button" id="status-long-move" disabled>移动长轴</button>
+          </div>
+          <div class="inline mt">
+            <label for="status-normalization">归一化文件</label>
+            <select id="status-normalization"></select>
+            <button class="button" id="status-normalization-load" disabled>使用所选归一化文件</button>
+          </div>
+          <details class="mt">
+            <summary>测量新基线 I₀</summary>
+            <div class="inline mt"><input id="position-baseline-name" maxlength="80" placeholder="新归一化基线名称" aria-label="新归一化基线名称">
+              <label class="check"><input id="position-blank-confirm" type="checkbox"><span>当前长轴位置已确认，光路为空白、无样品</span></label>
+              <button class="button" id="position-baseline-capture" disabled>测量并绑定当前位置</button>
+            </div>
+          </details>
+          <p class="sub" id="position-baseline-message" role="status"></p>
+          <details class="mt">
+            <summary>清水基线三点自动标定 · 100 / 140 / 180 mm</summary>
+            <div class="actions">
+              <label class="check"><input id="auto-baseline-water" type="checkbox"><span>已通入清水，样品已置换</span></label>
+              <label class="check"><input id="auto-baseline-path" type="checkbox"><span>已核对长轴三点移动及返回路径安全</span></label>
+              <button class="button primary" id="auto-baseline-start" disabled>开始三点自动标定</button>
+              <button class="button" id="auto-baseline-cancel" disabled>取消自动标定</button>
+            </div>
+            <p class="sub" id="auto-baseline-message" role="status"></p>
+            <ul class="sub" id="auto-baseline-files" aria-label="已采集基线文件"></ul>
+          </details>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h"><div><h2>当前光谱与反演</h2></div></div>
+        <div class="panel-b">
+          <div class="grid two">
+            <canvas class="chart short" id="status-raw-chart" aria-label="原始光谱"></canvas>
+            <canvas class="chart short" id="status-absorbance-chart" aria-label="吸光度光谱"></canvas>
+          </div>
+          <canvas class="chart short mt" id="status-normalized-chart" aria-label="归一化透过率 I/I₀"></canvas>
+          <div class="metric-hero mt">
+            <div class="stat"><span class="label">A450 中位数</span><strong id="metric-a450">—</strong><small id="metric-a450-n">—</small></div>
+            <div class="stat"><span class="label">A607 中位数</span><strong id="metric-a607">—</strong><small id="metric-a607-n">—</small></div>
+            <div class="stat"><span class="label">A607 / A450</span><strong id="metric-ratio">—</strong><small>双峰比值</small></div>
+          </div>
+          <div class="metric-hero mt">
+            <div class="stat"><span class="label">BTB pH</span><strong id="metric-ph">—</strong><small id="metric-ph-note">—</small></div>
+            <div class="stat alpha"><span class="label">尿素转化率 α</span><strong id="metric-alpha">—</strong><small id="metric-alpha-note">—</small></div>
+            <div class="stat"><span class="label">残余尿素</span><strong id="metric-residual">—</strong><small>mM</small></div>
+          </div>
+          <p class="sub mt" id="metric-message">等待光谱仪连接并完成暗场与空白 I₀。</p>
+          <img class="preview mt" id="status-preview" alt="光谱仪预览" hidden>
+        </div>
+      </section>
+
+      <details class="panel">
+        <summary class="panel-h"><strong>固定点进度</strong><span class="badge" id="fixed-ready">—</span></summary>
+        <div class="panel-b">
+          <div class="table-wrap"><table class="data"><thead><tr><th>速度</th><th>流量 mL/min</th><th>停留时间 s</th><th>固定点条件</th><th>当前 α</th></tr></thead><tbody id="fixed-point-rows"></tbody></table></div>
+          <p class="sub mt" id="fixed-point-note">选择速度后，状态台自动切换该固定点的停留时间与进度判据。运行中不允许改速。</p>
+        </div>
+      </details>
+
+      <section class="panel">
+        <div class="panel-h"><div><h2>实验运行记录</h2></div><span class="badge" id="point-count">0 点</span></div>
+        <div class="panel-b">
+          <div class="actions"><button class="button primary" id="run-to-analysis" disabled>送到数据处理</button></div>
+          <div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>速度</th><th>已推 mL</th><th>长轴 mm</th><th>估算反应时间 s</th><th>A450</th><th>A607</th><th>pH</th><th>α %</th><th>来源</th></tr></thead><tbody id="point-rows"></tbody></table></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<div class="toast" id="platform-toast" role="status" hidden></div>
+<script src="/static/platform-common.js"></script>
+<script src="/static/platform-status.js"></script>
+</body>
+</html>

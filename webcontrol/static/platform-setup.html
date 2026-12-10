@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="enzyflow-token" content="__ENZYFLOW_TOKEN__">
+  <meta name="theme-color" content="#102f2d">
+  <title>Enzyflow · 实验平台 Setup</title>
+  <link rel="stylesheet" href="/static/platform.css">
+</head>
+<body>
+<header class="platform-header">
+  <div class="header-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><path d="M7 27V9M14 27V15M21 27V12M28 27V18"/><path d="M4 21h28M4 13h28" opacity=".45"/></svg>
+      <span><span class="brand-title">enzyflow<span class="brand-sub">ALL-IN-ONE LAB</span></span></span>
+    </a>
+    <nav class="platform-nav" aria-label="控制台">
+      <a class="active" href="/setup">01 · Setup</a>
+      <a href="/status">02 · 状态台</a>
+      <a href="/analysis">03 · 数据处理</a>
+    </nav>
+    <div class="header-side"><span id="platform-mode">独立平台 · 本机</span><span class="demo-flag hidden" id="demo-flag">DEMO</span></div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="notice hidden" id="platform-error" role="alert"></div>
+  <div class="page-head">
+    <div><div class="eyebrow">Setup / Hardware & Backgrounds</div><h1>实验前设置<span class="heading-dot">.</span></h1><p class="sub">连接电机与光谱仪，设置注射器、采样条件和按长轴位置自动匹配的历史背景。</p></div>
+    <div class="badge" id="setup-ready">等待平台状态</div>
+  </div>
+
+  <section class="status-strip" aria-label="设备摘要">
+    <div class="stat"><span class="label">电机</span><strong id="setup-motor-badge">—</strong><small id="setup-motor-detail">未连接</small></div>
+    <div class="stat"><span class="label">光谱仪</span><strong id="setup-spectrum-badge">—</strong><small id="setup-spectrum-detail">未连接</small></div>
+    <div class="stat"><span class="label">长轴 ID1 位置</span><strong id="setup-long-position">—</strong><small>用于自动选择背景</small></div>
+    <div class="stat"><span class="label">当前背景</span><strong id="setup-background-badge">—</strong><small id="setup-background-detail">未载入</small></div>
+  </section>
+
+  <div class="grid two">
+    <section class="panel" aria-labelledby="motor-title">
+      <div class="panel-h"><div><h2 id="motor-title">01 / 电机与位置基准</h2><p>只在平台内连接；不会影响原 8765 控制台。串口被占用时连接会明确失败。</p></div><span class="badge" id="motor-state">未连接</span></div>
+      <div class="panel-b">
+        <div class="actions">
+          <button class="button primary" id="motor-connect">连接电机</button>
+          <button class="button" id="motor-disconnect">断开</button>
+          <button class="button quiet" id="motor-stop">停止</button>
+          <button class="button danger" id="motor-estop">急停三轴</button>
+        </div>
+        <p class="path" id="motor-port">串口待连接</p>
+        <p class="sub" id="motor-setup-step" role="status"></p>
+        <div id="drive-recovery" class="mt">
+          <div class="actions">
+            <label class="check"><input id="drive-restore-confirm" type="checkbox"><span>已现场确认三轴完全停稳、故障已排除，允许恢复驱动</span></label>
+            <button class="button" id="drive-restore" disabled>恢复驱动状态</button>
+          </div>
+        </div>
+        <div class="hr"></div>
+        <h3>确认机号与长轴</h3>
+        <div class="fields">
+          <div class="field"><label for="long-axis-id">长轴机号</label><select id="long-axis-id"><option value="1">ID 1</option><option value="2">ID 2</option><option value="3">ID 3</option></select></div>
+          <label class="check"><input id="mapping-confirmed" type="checkbox"><span>已核对三台电机与实物</span></label>
+        </div>
+        <div class="actions"><button class="button" id="motor-configure">确认对应关系</button></div>
+        <div class="hr"></div>
+        <h3>尺量当前位置</h3>
+        <div class="table-wrap"><table class="data"><thead><tr><th>轴</th><th>当前软件位置</th><th>实测位置 mm</th><th>方向</th><th>导程</th></tr></thead><tbody id="anchor-rows"></tbody></table></div>
+        <div class="actions"><label class="check"><input id="anchor-confirm" type="checkbox"><span>三个数字均为本次尺量</span></label><button class="button primary" id="anchor-all">建立三轴基准</button></div>
+        <div class="hr"></div>
+        <div class="actions"><button class="button" id="save-positions">保存当前位置</button><button class="button" id="restore-positions">恢复已保存位置</button></div>
+        <p class="sub" id="position-save-state">位置自动保存未启用。</p>
+        <div class="hr"></div>
+        <h3>长轴手动定位</h3>
+        <div class="fields">
+          <div class="field"><label for="long-target">目标位置 mm（安全范围 30–200）</label><input id="long-target" type="number" min="30" max="200" step="0.01" placeholder="例如 100.00"></div>
+          <div class="field"><label id="long-rpm-label" for="long-rpm">速度 rpm</label><input id="long-rpm" type="number" min="3" max="30" step="1" value="12"></div>
+        </div>
+        <div class="actions">
+          <button class="button" id="long-jog-minus" disabled>−1 mm</button>
+          <button class="button" id="long-jog-plus" disabled>+1 mm</button>
+          <button class="button primary" id="long-move" disabled>移动长轴</button>
+          <label class="check"><input id="long-confirm" type="checkbox"><span>已核对长轴路径与目标</span></label>
+        </div>
+        <p class="sub" id="long-position">长轴位置：未建立</p>
+        <div class="hr"></div>
+        <h3>短轴手动控制 / 注射器解除</h3>
+        <p class="sub">两根短轴可分别设置目标位置和速度，用于装夹推进装置或解除注射器。最低安全位为 <strong>30 mm</strong>；15 mm 低于固件机械/安全下限，平台不会下发。</p>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>短轴</th><th>当前位置</th><th>目标 mm（30–210）</th><th>速度 rpm</th><th>操作</th></tr></thead><tbody id="short-manual-rows"></tbody></table></div>
+        <div class="actions">
+          <button class="button" id="short-service" disabled>两短轴同时回 30 mm</button>
+          <label class="check"><input id="short-service-confirm" type="checkbox"><span>已核对短轴路径，注射器已卸压/解除</span></label>
+        </div>
+        <p class="sub">换液后可低速（6 rpm）将两短轴定位至 48 mm。此操作不开始注射，也不计作注射体积。</p>
+        <div class="actions">
+          <button class="button" id="short-preload" disabled>换液后预加载到 48 mm（30 rpm）</button>
+          <label class="check"><input id="short-preload-confirm" type="checkbox"><span>已换液，两根注射器已固定，管路畅通且可接收排液</span></label>
+        </div>
+        <div class="actions">
+          <button class="button" id="position-pause" disabled>暂停定位</button>
+          <label class="check"><input id="position-resume-confirm" type="checkbox"><span id="position-resume-label">已核对路径，可继续原目标</span></label>
+          <button class="button" id="position-resume" disabled>继续定位</button>
+          <button class="button quiet" id="position-cancel" disabled>取消剩余定位</button>
+        </div>
+        <p class="sub" id="position-plan-message" role="status"></p>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>轴</th><th>位置</th><th>状态</th><th>导程</th></tr></thead><tbody id="axis-rows"></tbody></table></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="syringe-title">
+      <div class="panel-h"><div><h2 id="syringe-title">02 / 注射器参数</h2><p>两根短轴分别推注；三个速度在状态台设置。实际体积仍以编码器换算，未做称量校准。</p></div></div>
+      <div class="panel-b">
+        <div class="fields">
+          <div class="field"><label for="syringe-axis-a">注射器 A 轴号</label><select id="syringe-axis-a"></select></div>
+          <div class="field"><label for="syringe-axis-b">注射器 B 轴号</label><select id="syringe-axis-b"></select></div>
+          <div class="field"><label for="syringe-diameter">注射器内径 mm（固件固定 19.22）</label><input id="syringe-diameter" type="number" min="0.1" max="100" step="0.01"></div>
+          <div class="field"><label for="syringe-direction-a">A 推注方向</label><select id="syringe-direction-a"><option value="1">前进（坐标增大）</option><option value="-1">后退（坐标减小）</option></select></div>
+          <div class="field"><label for="syringe-direction-b">B 推注方向</label><select id="syringe-direction-b"><option value="1">前进（坐标增大）</option><option value="-1">后退（坐标减小）</option></select></div>
+          <div class="field"><label for="syringe-remaining-a">A 实际剩余行程 mm</label><input id="syringe-remaining-a" type="number" min="1.5" max="200" step="0.1"></div>
+          <div class="field"><label for="syringe-remaining-b">B 实际剩余行程 mm</label><input id="syringe-remaining-b" type="number" min="1.5" max="200" step="0.1"></div>
+          <div class="field"><label for="syringe-ratio-a">A 流量比例</label><input id="syringe-ratio-a" type="number" min="0.01" max="100" step="0.01"></div>
+          <div class="field"><label for="syringe-ratio-b">B 流量比例</label><input id="syringe-ratio-b" type="number" min="0.01" max="100" step="0.01"></div>
+        </div>
+        <p class="sub mt">总流量按 A:B 比例分配；例如比例 1:1 且状态台速度 1.0 mL/min 时，两轴各 0.5 mL/min。</p>
+        <div class="actions"><button class="button primary" id="syringe-save">保存注射器参数</button></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="spectrum-title">
+      <div class="panel-h"><div><h2 id="spectrum-title">03 / 光谱仪与采样</h2><p>相机独立于电机；先连接再载入历史校准或完成暗场、空白 I₀。</p></div><span class="badge" id="spectrum-state">未连接</span></div>
+      <div class="panel-b">
+        <div class="inline">
+          <button class="button" id="spectrum-scan">扫描设备</button>
+          <select id="spectrum-device" aria-label="光谱仪设备"></select>
+          <button class="button primary" id="spectrum-connect">连接</button>
+          <button class="button" id="spectrum-disconnect">断开</button>
+        </div>
+        <p class="path" id="spectrum-detail">尚未扫描</p>
+        <img class="preview mt" id="spectrum-preview" alt="光谱仪预览" hidden>
+        <div class="fields mt">
+          <div class="field"><label for="spectrum-exposure">曝光（100 µs 单位）</label><input id="spectrum-exposure" type="number" min="1" max="5000" step="1"></div>
+          <div class="field"><label for="spectrum-average">平均帧数</label><input id="spectrum-average" type="number" min="1" max="100" step="1" value="16"></div>
+          <div class="field"><label for="spectrum-smooth">平滑窗口</label><select id="spectrum-smooth"><option value="0">关闭</option><option value="5">5</option><option value="7">7</option><option value="9">9</option><option value="11">11</option></select></div>
+          <label class="check"><input id="spectrum-hold" type="checkbox"><span>峰值保持</span></label>
+        </div>
+        <div class="actions">
+          <button class="button" id="spectrum-exposure-auto">自动曝光</button>
+          <button class="button" id="spectrum-exposure-apply">应用曝光</button>
+          <button class="button" id="spectrum-processing-apply">应用处理</button>
+          <button class="button" id="spectrum-roi-auto">自动识别范围</button>
+        </div>
+        <div class="hr"></div>
+        <details>
+          <summary class="button">新建波长标定</summary>
+          <p class="sub mt">用已知谱线的实测绝对像素标定，每行填「像素, 波长 nm」，至少 3 点。先确定采样范围。</p>
+          <div class="actions">
+            <label class="check"><input id="spectrum-lamp-confirm" type="checkbox"><span>已切换到皓宇标定灯；平均帧数至少 32</span></label>
+            <button class="button" id="spectrum-lamp-capture" type="button">冻结灯谱并查找峰</button>
+          </div>
+          <canvas class="chart short" id="setup-lamp-chart" aria-label="冻结灯谱（绝对像素）"></canvas>
+          <p class="sub" id="spectrum-lamp-peaks"></p>
+          <form id="spectrum-wave-form">
+            <label for="spectrum-wave-points">标定点</label>
+            <textarea id="spectrum-wave-points" rows="4" placeholder="绝对像素, 波长 nm"></textarea>
+            <div class="actions"><button class="button primary" id="spectrum-wave-save" type="submit">拟合并保存波长标定</button></div>
+          </form>
+        </details>
+        <p class="sub mt" id="spectrum-operation-message" role="status"></p>
+        <div class="hr"></div>
+        <h3>暗场与空白 I₀</h3>
+        <div class="inline"><label class="check"><input id="spectrum-dark-confirm" type="checkbox"><span>已完全遮光</span></label><button class="button" id="spectrum-dark-start">采集暗场</button><button class="button" id="spectrum-dark-save">保存暗场</button><button class="button" id="spectrum-dark-reset">清除暗场</button></div>
+        <div class="inline mt"><label class="check"><input id="spectrum-blank-confirm" type="checkbox"><span>空白光路、无样品</span></label><button class="button" id="spectrum-blank-capture">采集空白 I₀</button></div>
+        <p class="sub" id="spectrum-calibration-state">尚未载入校准</p>
+        <div class="hr"></div>
+        <h3>历史校准 / 背景</h3>
+        <div class="inline"><select id="spectrum-history" aria-label="历史校准"></select><button class="button" id="spectrum-history-load">载入并继续</button></div>
+        <div class="inline mt"><input id="spectrum-history-name" type="text" maxlength="80" placeholder="所选历史记录的显示名称"><button class="button" id="spectrum-history-rename">重命名所选记录</button></div>
+        <form id="spectrum-archive-form" class="inline mt"><input id="spectrum-archive-name" type="text" maxlength="80" required placeholder="新标定文件名" aria-label="新标定文件名"><button class="button" id="spectrum-archive-save" type="submit">另存当前光谱标定</button></form>
+        <canvas class="chart short mt" id="setup-spectrum-chart" aria-label="当前光谱"></canvas>
+        <div class="grid two mt">
+          <div><h3>背景曲线</h3><canvas class="chart short" id="setup-background-chart" aria-label="背景曲线"></canvas><p class="sub"><span style="color:#7aa7d8">■ 暗场</span> <span style="color:#e8b86d">■ 空白 I₀</span></p></div>
+          <div><h3>归一化结果 I/I₀</h3><canvas class="chart short" id="setup-normalized-chart" aria-label="归一化透过率"></canvas><p class="sub"><span style="color:#72d6bd">■ 当前光谱 / 空白 I₀</span></p></div>
+        </div>
+        <p class="sub" id="setup-background-note">尚未载入暗场/空白 I₀。</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="background-title">
+      <div class="panel-h"><div><h2 id="background-title">04 / 按位置自动选择背景</h2><p>长轴 ID1 位置在容差内时，自动载入最近的历史校准/背景；运行注射时不会切换。</p></div><span class="badge" id="background-auto-badge">—</span></div>
+      <div class="panel-b">
+        <div class="fields">
+          <div class="field"><label for="background-position">当前长轴位置 mm</label><input id="background-position" readonly></div>
+          <div class="field"><label for="background-tolerance">匹配容差 mm</label><input id="background-tolerance" type="number" min="0" max="50" step="0.1"></div>
+          <label class="check"><input id="background-auto" type="checkbox"><span>启用按位置自动载入</span></label>
+          <div class="field"><label for="background-history">历史记录</label><select id="background-history"></select></div>
+        </div>
+        <div class="actions"><button class="button" id="background-add">绑定到当前位置</button><button class="button quiet" id="background-save">保存自动设置</button></div>
+        <div class="inline mt"><input id="position-baseline-name" maxlength="80" placeholder="新归一化基线名称" aria-label="新归一化基线名称">
+          <label class="check"><input id="position-blank-confirm" type="checkbox"><span>当前长轴位置已确认，光路为空白、无样品</span></label>
+          <button class="button primary" id="position-baseline-capture" disabled>新建并测量当前位置基线 I₀</button>
+        </div>
+        <p class="sub" id="position-baseline-message" role="status"></p>
+        <div class="hr"></div>
+        <h3>清水基线三点自动标定</h3>
+        <p class="sub">长轴依次在 100、140、180 mm 停稳采样，保存后返回 100 mm 并更新三点绑定。</p>
+        <div class="actions">
+          <label class="check"><input id="auto-baseline-water" type="checkbox"><span>已通入清水，样品已置换</span></label>
+          <label class="check"><input id="auto-baseline-path" type="checkbox"><span>已核对长轴三点移动及返回路径安全</span></label>
+          <button class="button primary" id="auto-baseline-start" disabled>开始三点自动标定</button>
+          <button class="button" id="auto-baseline-cancel" disabled>取消自动标定</button>
+        </div>
+        <p class="sub" id="auto-baseline-message" role="status"></p>
+        <ul class="sub" id="auto-baseline-files" aria-label="已采集基线文件"></ul>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>位置 mm</th><th>背景记录</th><th>显示名称</th><th></th></tr></thead><tbody id="background-rows"></tbody></table></div>
+        <p class="sub mt" id="background-match">尚未匹配。</p>
+      </div>
+    </section>
+
+    <section class="panel" id="migration-panel" style="grid-column:1/-1" aria-labelledby="migration-title">
+      <div class="panel-h"><div><h2 id="migration-title">05 / 旧控制台记录迁移</h2><p>旧电机位置、运行日志、光谱仪标定/模式、空白参考和采集文件已复制到平台数据目录；旧目录保持不变。</p></div><span class="badge" id="migration-badge">未迁移</span></div>
+      <div class="panel-b">
+        <p class="sub" id="migration-summary">尚未发现 migration.json。</p>
+        <p class="sub" id="migration-detail"></p>
+      </div>
+    </section>
+  </div>
+</main>
+<div class="toast" id="platform-toast" role="status" hidden></div>
+<script src="/static/platform-common.js"></script>
+<script src="/static/platform-setup.js"></script>
+</body>
+</html>

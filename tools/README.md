@@ -95,4 +95,4 @@
 
 `./start-control.sh` 固定启动电机服务，`./start-spectrometer.sh` 固定启动光谱仪服务。
 底层 `launch_webcontrol.py --service motor|spectrometer` 分别使用默认端口 8765/8766；
-复用服务时同时核对设备类型和模拟模式，避免误连旧版合并控制台。光谱仪不调用 Thonny 交接工具。
+电机启动器只复用匹配的服务；光谱仪启动器在确认同端口的旧进程是独立光谱仪服务后才重启它，不调用 Thonny 交接工具。实验一体化平台使用独立 `launch_platform.py` 和 8770 端口，不接管旧服务；`migrate_legacy_records.py` 可把旧电机位置、日志、光谱仪标定和采集文件复制到平台数据目录。

@@ -7,24 +7,31 @@ from pathlib import Path
 CONTROL_ORDER = ('auto_exposure', 'white_balance_automatic', 'autogain',
                  'exposure_time_absolute', 'white_balance_temperature', 'gain',
                  'brightness', 'contrast', 'saturation', 'gamma', 'sharpness',
-                 'hue', 'backlight_compensation', 'power_line_frequency', 'exposure_auto_priority', 'exposure_dynamic_framerate')
+                  'hue', 'backlight_compensation', 'power_line_frequency', 'exposure_auto_priority', 'exposure_dynamic_framerate')
+
+
+def calibration_binding_matches(saved, current):
+    """USB paths can change across ports or hosts; keep them only as provenance."""
+    return (isinstance(saved, dict) and isinstance(current, dict)
+            and all(key in saved and key in current and saved[key] == current[key]
+                    for key in ('vid_pid', 'name', 'width', 'height')))
 
 
 def read_profile(path, binding):
     path=Path(path)
     if not path.exists():
         return None
-    data=json.loads(path.read_text(),parse_constant=lambda _: (_ for _ in ()).throw(ValueError('非有限配置值')))
+    data=json.loads(path.read_text(encoding='utf-8'),parse_constant=lambda _: (_ for _ in ()).throw(ValueError('非有限配置值')))
     if data.get('schema')!=1:
         raise ValueError('不支持的光谱仪配置版本')
-    if data.get('binding')!=binding:
+    if not calibration_binding_matches(data.get('binding'), binding):
         raise ValueError('保存的校准与当前设备或分辨率不匹配')
     validate_settings(data['settings'], binding)
     dark=data.get('dark')
     if dark is not None:
         m=dark['metadata']
-        if m.get('binding')!=binding:
-            raise ValueError('保存的暗场设备信息不匹配')
+        if not calibration_binding_matches(m.get('binding'), binding):
+            raise ValueError('保存的暗场与当前设备或分辨率不匹配')
         validate_settings(m,binding)
         values=dark['background']
         if (type(values) is not list or len(values)!=m['roi']['w'] or
@@ -53,13 +60,13 @@ def validate_settings(settings,binding):
         raise ValueError('保存的相机参数无效')
 
 
-def write_profile(path,data):
+def write_profile(path,data, *, keep_previous=True):
     path=Path(path)
     path.parent.mkdir(parents=True,exist_ok=True)
     payload=json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)
     tmp=path.with_suffix('.tmp')
-    tmp.write_text(payload)
-    if path.exists():
+    tmp.write_text(payload, encoding='utf-8')
+    if keep_previous and path.exists():
         previous=path.with_suffix('.previous.json')
         previous_tmp=previous.with_suffix('.tmp')
         previous_tmp.write_bytes(path.read_bytes())
@@ -71,7 +78,8 @@ def dark_matches(dark,binding,roi,processing,controls):
     if not dark:
         return False
     m=dark['metadata']
-    return (m['binding']==binding and m['roi']==roi and m['controls']==controls and
+    return (calibration_binding_matches(m.get('binding'), binding) and (dark.get('image') or m['roi']==roi)
+            and m['controls']==controls and
             all(m['processing'][k]==processing[k] for k in ('linearize','gain_r','gain_g','gain_b')))
 
 

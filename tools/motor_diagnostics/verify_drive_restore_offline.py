@@ -9,7 +9,8 @@ class Bus:
     def __init__(self):
         self.counts={1:0,2:0,3:0};self.disabled={1:1,2:1,3:1};self.enables=[];self.resume=False
     def read_pulses(self,i):return self.counts[i]
-    def read_driver_flag(self,i,op):return self.disabled[i] if op==0x2F else 0
+    def read_driver_flag(self,i,op):
+        return self.disabled[i] if op==0x2F else (8 if self.disabled[i] else 0) if op==0x2C else 0
     def _velocity(self,*a):raise AssertionError('No velocity command allowed')
     def _brake_all(self):pass
     def _brake(self,i):pass

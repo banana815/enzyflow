@@ -13,9 +13,10 @@ from webcontrol.transport import DeviceError
 class RPCTransport:
     port='fake-wire'
     device='fake-board'
-    def __init__(self,clock):self.bus=FlowBus(clock);self.rpc=MotorRPC(self.bus,clock,session='pump-test');self.seq=0;self.session=None
+    def __init__(self,clock):self.bus=FlowBus(clock);self.rpc=MotorRPC(self.bus,clock,session='pump-test');self.seq=0;self.session=None;self.calls=[]
     def connect(self):self.session=self.rpc.session;return self.rpc.state()
     def request(self,op,args=None):
+        self.calls.append(op)
         self.seq+=1
         r=self.rpc.handle(dict(id=str(self.seq),seq=self.seq,session=self.session,op=op,args=args or {}))
         if not r['ok']:raise DeviceError(r['error']['message'])
@@ -25,7 +26,7 @@ class RPCTransport:
 class HostPumpTests(unittest.TestCase):
     def setUp(self):
         self.clock=FakeClock();self.t=RPCTransport(self.clock)
-        self.c=Controller(lambda:self.t,clock=lambda:self.clock.now/1000,autostart=False);self.n=0
+        self.c=Controller(lambda:self.t,clock=lambda:self.clock.now/1000,autostart=False,motion_rpm_cap=40);self.n=0
         self.post('claim');self.c.step()
         self.post('configure',ids=[1,2,3],long_id=1,confirmed=True);self.c.step()
         for i in (2,3):self.post('anchor',axis=i,mm=100,sign=-1,lead=4,confirmed=True);self.c.step()
@@ -44,6 +45,165 @@ class HostPumpTests(unittest.TestCase):
         self.assertAlmostEqual(self.c.snapshot()['job']['members'][0]['volume_ml'],1,places=4)
         self.post('stop');self.c.step()
         self.assertFalse(self.t.bus.rates);self.assertEqual(self.c.snapshot()['job']['state'],'cancelled')
+
+    def test_40rpm_formal_positioning_preserves_stop_and_recovery_limits(self):
+        self.post("anchor", axis=1, mm=100, sign=-1, lead=4, confirmed=True)
+        self.c.step()
+        with self.assertRaises(APIError):
+            self.post("move", axis=1, target_mm=101, rpm=41)
+        with self.assertRaises(APIError):
+            self.post("recover", axis=1, delta_mm=0.2, rpm=40, confirmed=True)
+        self.assertFalse(self.t.bus.moves)
+        self.post("move_group", moves=[dict(axis=i, target_mm=100.5, rpm=40) for i in (1,2,3)])
+        self.c.step()
+        for _ in range(15):
+            self.clock.sleep_ms(100)
+            self.post("heartbeat")
+            self.c.step()
+        self.assertEqual(self.t.bus.moves, [(i, -6400, 40) for i in (1,2,3)])
+        state = self.c.snapshot()
+        self.assertEqual(state["rpm_max"], 40)
+        self.assertEqual(state["job"]["state"], "done")
+        self.assertAlmostEqual(state["axes"][0]["position_mm"], 100.5)
+    def test_stop_while_queued_never_sends_start(self):
+        reply = self.start()
+        self.assertEqual(reply["state"]["job"]["state"], "queued")
+        self.post("stop")
+        self.c.step()
+        job = self.c.snapshot()["job"]
+        self.assertEqual(job["state"], "cancelled")
+        self.assertNotIn("acknowledged_at", job)
+        self.assertFalse(self.t.bus.starts)
+
+    def test_stop_fault_blocks_motion_but_does_not_prevent_explicit_recovery(self):
+        self.start()
+        self.c.step()
+        self.t.bus.brake_drift[2] = lambda elapsed: -int(elapsed*0.4)
+        self.post("stop")
+        self.c.step()
+        state = self.c.snapshot()
+        self.assertTrue(state["pump"]["stop_fault"])
+        self.assertFalse(state["busy"])
+        self.assertFalse(state["estop_latched"])
+        self.assertEqual(state["job"]["state"], "failed")
+        self.assertIn("ID2", state["job"]["error"])
+        calls = len(self.t.calls)
+        self.c.step()
+        self.assertTrue(all(op == "status" for op in self.t.calls[calls:]))
+        with self.assertRaisesRegex(APIError, "恢复驱动"):
+            self.start()
+        self.t.bus.brake_drift.clear()
+        self.post("heartbeat")
+        self.post("restore_drives", confirmed=True)
+        self.c.step()
+        self.assertFalse(self.c.snapshot()["pump"]["stop_fault"])
+        self.assertFalse(self.c.snapshot()["axes"][1]["anchored"])
+        self.assertEqual(len(self.t.bus.starts), 2)  # recovery never restarts an old dose
+        for i in (2, 3):
+            self.post("anchor", axis=i, mm=101, sign=-1, lead=4, confirmed=True)
+            self.c.step()
+        self.start()
+        self.c.step()
+        self.assertEqual(self.c.snapshot()["job"]["state"], "running")
+
+    def test_scan_command_uses_same_pump_job_and_is_not_replayed(self):
+        self.post("anchor", axis=1, mm=99, sign=-1, lead=4, confirmed=True)
+        self.c.step()
+        segments = [dict(distance_mm=5, flow_ml_min=rate) for rate in (0.5, 0.75, 1.0)]
+        self.post("pump_start", items=[dict(axis=i, direction=1, remaining_mm=30, segments=segments)
+                                       for i in (2, 3)], confirmed=True, scan_long=True)
+        self.c.step()
+        job = self.c.snapshot()["job"]["id"]
+        command = {"client_id": "page", "request_id": "scan-once", "job_id": job,
+                   "scan": {"phase": 0, "target_mm": 100, "token": 1}}
+        self.c.submit("pump_scan", command)
+        self.c.step()
+        for _ in range(5):
+            self.clock.sleep_ms(300)
+            self.post("heartbeat")
+            self.c.step()
+        self.assertEqual(self.c.snapshot()["pump"]["scan"]["state"], "held")
+        self.assertEqual(len(self.t.bus.moves), 1)
+        self.assertTrue(self.c.submit("pump_scan", command)["duplicate"])
+        self.assertEqual(len(self.t.bus.moves), 1)
+        with self.assertRaises(APIError):
+            self.post("move", axis=1, target_mm=140)
+        self.post("pump_scan", job_id=job, scan={"release": 1})
+        self.post("stop")
+        self.c.step()
+        self.assertFalse(self.t.bus.rates)
+        self.assertFalse(self.t.bus.finite)
+        self.assertEqual(set(self.t.bus.stops), {2, 3})
+
+    def test_confirmed_scan_start_refusal_retains_anchors_without_replaying(self):
+        self.post("anchor", axis=1, mm=100, sign=-1, lead=4, confirmed=True)
+        self.c.step()
+        self.t.bus.driver_flags.update({(1, 0x2C): 8, (1, 0x2F): 1})
+        segments = [dict(distance_mm=5, flow_ml_min=rate) for rate in (0.5, 0.75, 1.0)]
+        self.post("pump_start", items=[dict(axis=i, direction=1, remaining_mm=30, segments=segments)
+                                       for i in (2, 3)], confirmed=True, scan_long=True)
+        self.c.step()
+        self.c.step()
+        state = self.c.snapshot()
+        self.assertTrue(state["job"]["start_refused"])
+        self.assertTrue(state["job"]["stop_confirmed"])
+        self.assertNotIn("acknowledged_at", state["job"])
+        self.assertTrue(all(a["anchored"] for a in state["axes"]))
+        self.assertFalse(self.t.bus.starts)
+
+    def test_firmware_reports_stall_separately_from_confirmed_stop(self):
+        self.start()
+        self.c.step()
+        self.t.bus.rates[2] = 0
+        for _ in range(30):
+            self.clock.sleep_ms(300)
+            self.post("heartbeat")
+            self.c.step()
+            state = self.c.snapshot()
+            if state["job"]["state"] == "failed":
+                break
+        self.assertEqual(state["job"]["feedback_fault"]["axis"], 2)
+        self.assertIn("未检测到推进", state["job"]["error"])
+        self.assertTrue(state["job"]["stop_confirmed"])
+        self.assertFalse(state["saved_positions"]["reliable"])
+        self.assertTrue(all(not a["anchored"] for a in state["axes"]))
+        self.assertEqual(len(self.t.bus.starts), 2)
+
+    def test_legacy_final_stop_is_distinct_from_per_axis_completion_fault(self):
+        reason = "单轴注射完成后仍在移动"
+        cases = [
+            ({}, reason, True),
+            ({"stop_fault": True}, reason, False),
+            ({"stop_fault": None}, reason, False),
+            ({"stop_confirmed": False}, reason, False),
+            ({}, "注射方向、速度或编码器反馈异常", False),
+        ]
+        for overrides, reported_reason, expected in cases:
+            with self.subTest(overrides=overrides, reason=reported_reason):
+                self.c.close()
+                self.setUp()
+                self.start()
+                self.c.step()
+                self.t.rpc.pump.stop(reported_reason)
+                original = self.t.request
+
+                def legacy_request(op, args):
+                    result = original(op, args)
+                    if op == "pump_heartbeat":
+                        result["pump"].pop("stop_confirmed")
+                        result["pump"].update(overrides)
+                    return result
+
+                self.t.request = legacy_request
+                try:
+                    self.c.step()
+                finally:
+                    self.t.request = original
+                state = self.c.snapshot()
+                self.assertEqual(state["job"]["state"], "failed")
+                self.assertEqual(state["job"]["stop_confirmed"], expected)
+                self.assertFalse(state["saved_positions"]["reliable"])
+                self.assertTrue(all(not a["anchored"] for a in state["axes"]))
     def test_independent_rates_reach_firmware_and_job(self):
         self.post('pump_start',items=[dict(axis=i,direction=1,remaining_mm=10,flow_ml_min=f) for i,f in ((2,.5),(3,2))],confirmed=True)
         self.c.step()
@@ -77,12 +237,25 @@ class HostPumpTests(unittest.TestCase):
             self.assertAlmostEqual(a['position_mm'], 101, delta=0.05)
 
     def test_invalid_rate_or_old_firmware_rejected_before_start(self):
-        for flow in (0,-1,3,True):
+        for flow in (0,-1,3.251,True):
             with self.assertRaises(APIError):
                 self.post('pump_start',items=[dict(axis=i,direction=1,remaining_mm=10,flow_ml_min=f) for i,f in ((2,.5),(3,flow))],confirmed=True)
+        self.c.state.pop('pump_max_flow_4mm_ml_min')
+        with self.assertRaises(APIError):
+            self.post('pump_start', items=[dict(axis=i,direction=1,remaining_mm=10,flow_ml_min=3.25)
+                                          for i in (2,3)], confirmed=True)
         self.c.state['capabilities'].remove('pump_rates')
         with self.assertRaises(APIError):self.start()
         self.assertEqual(self.t.bus.starts,[])
+
+    def test_6p5_ml_min_reaches_firmware_and_both_axes(self):
+        self.post('pump_start', items=[dict(axis=i,direction=1,remaining_mm=10,flow_ml_min=3.25)
+                                      for i in (2,3)], confirmed=True)
+        self.c.step()
+        state = self.c.snapshot()
+        self.assertEqual(state['job']['state'], 'running')
+        self.assertEqual(state['pump']['total_flow_ml_min'], 6.5)
+        self.assertEqual(len(self.t.bus.starts), 2)
 
     def test_distance_plan_and_constant_rate_can_run_together(self):
         self.post('pump_start', confirmed=True, items=[

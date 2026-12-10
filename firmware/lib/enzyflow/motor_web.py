@@ -11,7 +11,7 @@ import os
 import sys
 
 from enzyflow.continuous_reset import ContinuousReset
-from enzyflow.syringe_pump import SyringePump
+from enzyflow.syringe_pump import MAX_FLOW_4MM_ML_MIN, SyringePump, ScanStartRejected
 from enzyflow.motor_bus import MotorBus
 from enzyflow.motor_safety import ThreeAxes, MIN_MM, MARGIN_MM, TOLERANCE_PULSES
 
@@ -19,6 +19,7 @@ PROTOCOL = 1
 MAX_LINE_BYTES = 2048
 CACHE_SIZE = 32
 MAX_SEQUENCE = 2147483647
+DRIVE_STILL_PULSES = 32
 
 
 def _fingerprint(value, depth=0):
@@ -140,54 +141,69 @@ class MotorRPC:
         # re-issued before FB/FA; no F1/F3 trajectory is sent by this operation.
         self.controller.lock()
         self.expected_counts = {}
+        self.driver_states = []
         before = {}
         try:
-            states = []
-            for i in (1,2,3):
-                state = self.bus.read_driver_flag(i,0x2C)
-                stall = self.bus.read_driver_flag(i,0x2D)
-                states.append({'id':i,'state':state,'stall':stall})
-                if state not in (0,1) or stall != 0:
-                    raise ValueError('ID%d驱动器仍有运行/过载/堵转/欠压状态(%d)，拒绝恢复' % (i,state))
+            for i in (1, 2, 3):
+                state = self.bus.read_driver_flag(i, 0x2C)
+                stall = self.bus.read_driver_flag(i, 0x2D)
+                disabled = self.bus.read_driver_flag(i, 0x2F)
+                # 8 is undocumented in the public status table. Consider it
+                # only when the separate enable flag positively reads disabled.
+                if (stall != 0 or disabled not in (0, 1)
+                        or not (state in (0, 1) or (state == 8 and disabled == 1))):
+                    raise ValueError('ID%d 驱动状态异常（状态 %d，堵转 %d，失能 %d），拒绝恢复'
+                                     % (i, state, stall, disabled))
                 before[i] = self.bus.read_pulses(i)
             self.clock_sleep(200)
-            for i in (1,2,3):
-                if abs(self.bus.read_pulses(i)-before[i])>32:
+            for i in (1, 2, 3):
+                if abs(self.bus.read_pulses(i) - before[i]) > DRIVE_STILL_PULSES:
                     raise ValueError('恢复前电机未停稳')
             self.bus._brake_all()
             self.clock_sleep(200)
-            for i in (1,2,3):
-                if abs(self.bus.read_pulses(i)-before[i])>32:
+            for i in (1, 2, 3):
+                if abs(self.bus.read_pulses(i) - before[i]) > DRIVE_STILL_PULSES:
                     raise ValueError('恢复前位置发生变化')
-            for i in (1,2,3):
+            for i in (1, 2, 3):
                 self.bus._clear_brake(i)
                 self.bus._enable(i)
                 self.clock_sleep(200)
                 # Observe all axes so a resumed old trajectory cannot hide
                 # behind the per-axis acknowledgement sequence.
-                for j in (1,2,3):
-                    if abs(self.bus.read_pulses(j)-before[j])>32:
+                for j in (1, 2, 3):
+                    if abs(self.bus.read_pulses(j) - before[j]) > DRIVE_STILL_PULSES:
                         raise ValueError('恢复时编码器变化，已重新急停')
-            for item in states:
-                i=item['id']
-                item.update(state=self.bus.read_driver_flag(i,0x2C),stall=self.bus.read_driver_flag(i,0x2D),
-                            disabled=self.bus.read_driver_flag(i,0x2F))
-                if item['state'] not in (0,1) or item['stall']!=0 or item['disabled']!=0:
-                    raise ValueError('ID%d驱动器恢复未通过状态验证' % i)
+                self._require_ready_driver(i)
+            states = [self._require_ready_driver(i) for i in (1, 2, 3)]
             self.clock_sleep(300)
-            for i in (1,2,3):
-                if abs(self.bus.read_pulses(i)-before[i])>32:
+            settled = {}
+            for i in (1, 2, 3):
+                last = self.bus.read_pulses(i)
+                if abs(last - before[i]) > DRIVE_STILL_PULSES:
                     raise ValueError('恢复后电机未保持静止')
+                settled[i] = last
             self.driver_states = states
             self.pump.stop_fault = self.reset.stop_fault = False
+            self.pump.stop_confirmed = False
+            self.pump.stop_details = {}
+            self.pump.feedback_fault = None
             self.pump.result = self.reset.result = None
             self.stopped_axes = None
             self.checkpoint_error = None
-            self.counts = before
-        except BaseException:
-            # A failed or interrupted re-enable must not leave a subset enabled.
+            self.counts = settled
+        except Exception:
+            # Disable every axis if any check fails. KeyboardInterrupt
+            # propagates to the RPC loop's out-of-band emergency handler.
             self.emergency_stop()
             raise
+
+    def _require_ready_driver(self, i):
+        state = self.bus.read_driver_flag(i, 0x2C)
+        stall = self.bus.read_driver_flag(i, 0x2D)
+        disabled = self.bus.read_driver_flag(i, 0x2F)
+        if state not in (0, 1) or stall != 0 or disabled != 0:
+            raise ValueError('ID%d驱动器恢复未通过状态验证' % i)
+        return {'id': i, 'state': state, 'stall': stall, 'disabled': disabled}
 
     def clock_sleep(self, ms):
         self.controller.clock.sleep_ms(ms)
@@ -201,6 +217,8 @@ class MotorRPC:
         failures, details = [], []
         ids = (1, 2, 3)
         self.pump.active = self.reset.active = False
+        self.pump.scan = None
+        self.pump.stop_confirmed = False
         self.reset.result = "急停已执行"
         self.controller.busy = False
         try:
@@ -223,7 +241,7 @@ class MotorRPC:
             for ident in first:
                 try:
                     last = self.bus.read_pulses(ident)
-                    if abs(last-first[ident]) > 32:
+                    if abs(last - first[ident]) > DRIVE_STILL_PULSES:
                         raise ValueError('失能后编码器仍在变化')
                     self.counts[ident] = last
                 except Exception as exc:
@@ -273,13 +291,15 @@ class MotorRPC:
             })
         return {
             'protocol': PROTOCOL, 'axes': axes,
-            'capabilities': ['recover', 'jog_group', 'emergency_stop'] + (['pump', 'pump_rates', 'pump_segments', 'continuous_reset', 'continuous_move', 'stop_preserve', 'drive_restore', 'graceful_shutdown'] if self.pump_available else []),
+            'capabilities': ['recover', 'jog_group', 'emergency_stop'] + (['pump', 'pump_rates', 'pump_segments', 'pump_long_scan', 'pump_scan_sync', 'pump_scan_zigzag', 'continuous_reset', 'continuous_move', 'stop_preserve', 'drive_restore', 'graceful_shutdown'] if self.pump_available else []),
             'pump': self.pump.state(),
             'driver_states':self.driver_states, 'reset': self.reset.state(), 'stopped_axes': self.stopped_axes, 'checkpoint_error':self.checkpoint_error,
             'counts': {str(i): self.counts[i] for i in self.counts},
             'configured': bool(self.controller.axes), 'long_id': self.long_id,
             'margin_mm': MARGIN_MM,
             'rpm_min': MotorBus.MIN_RPM, 'rpm_max': MotorBus.MAX_RPM,
+            'pump_scan_rpm': self.pump.SCAN_RPM,
+            'pump_max_flow_4mm_ml_min': MAX_FLOW_4MM_ML_MIN,
             'default_rpm': MotorBus.SPEED_RPM,
             'feedback_cached': True, 'last_feedback_ms': self.last_feedback_ms,
         }
@@ -309,6 +329,25 @@ class MotorRPC:
         if not self.reset.active:
             self.expected_counts = dict(self.reset.counts) if self.reset.result == 'done' else {}
 
+    def _scan_start_refused(self, error):
+        # This path is reachable only before any motor write. To retain
+        # references, separately prove standstill and continuity on all axes.
+        ids = self.controller.axes
+        if any(axis.reference is None for axis in ids.values()):
+            raise error
+        samples = [{i: self.bus.read_pulses(i) for i in ids}]
+        for _ in range(2):
+            self.controller.clock.sleep_ms(100)
+            samples.append({i: self.bus.read_pulses(i) for i in ids})
+        for i in ids:
+            values = [row[i] for row in samples]
+            if (max(values)-min(values) > DRIVE_STILL_PULSES
+                    or any(abs(v-self.expected_counts[i]) > TOLERANCE_PULSES for v in values)):
+                raise error
+        self.counts = dict(samples[-1])
+        self.last_feedback_ms = self.controller.clock.ticks_ms()
+        return dict(self.state(), pump_start_refused={'reason': str(error), 'stop_confirmed': True})
+
     def tick(self):
         self.pump.tick()
         if self.reset.active:
@@ -331,12 +370,16 @@ class MotorRPC:
             _keys(args, ())
             self.lock(preserve=True)
             if self.checkpoint_error or self.pump.stop_fault or self.reset.stop_fault:
-                raise ValueError(self.checkpoint_error or '停止未确认')
+                details = '；'.join('ID%d %s' % (i, message) for i, message in self.pump.stop_details.items())
+                raise ValueError(self.checkpoint_error or ('停止未确认：' + details if details else '停止未确认'))
             return self.state()
 
         if op not in ('status', 'hello', 'lock'):
             self.stopped_axes = None
-        if (self.pump.stop_fault or self.reset.stop_fault) and op not in ('status', 'hello', 'lock'):
+        # A terminal pump poll can report the original fault even when braking
+        # failed. It must not renew a lease or allow any new motion.
+        terminal_pump_poll = op == 'pump_heartbeat' and self.pump.stop_fault and not self.pump.active
+        if (self.pump.stop_fault or self.reset.stop_fault) and op not in ('status', 'hello', 'lock') and not terminal_pump_poll:
             raise ValueError('停止未确认，请先切断电机电源并检查')
         if self.reset.active and op not in ('status', 'hello', 'reset_heartbeat', 'lock'):
             raise ValueError('连续复位中，仅允许状态、心跳和停止')
@@ -369,16 +412,25 @@ class MotorRPC:
             return self.state()
         if op == 'pump_start':
             self.reset.result = None
-            _keys(args, ('items', 'confirmed'))
+            _keys(args, ('items', 'confirmed'), ('scan_long', 'scan_sync', 'scan_zigzag'))
             if not self.pump_available:
                 raise ValueError('板端非阻塞监控不可用，禁止连续注射')
+            if args.get('scan_long') is True and (args.get('scan_sync') is not True or args.get('scan_zigzag') is not True):
+                raise ValueError('请重启新版8770以启用之字形扫描；未发送推进指令')
             self._check_counts()
-            self.pump.start(args['items'], self.long_id, args['confirmed'])
+            try:
+                self.pump.start(args['items'], self.long_id, args['confirmed'], args.get('scan_long', False))
+            except ScanStartRejected as exc:
+                return self._scan_start_refused(exc)
             self.counts = dict(self.pump.counts)
             return self.state()
         if op == 'pump_heartbeat':
-            _keys(args, ())
+            _keys(args, (), ('scan',))
+            if terminal_pump_poll:
+                return self.state()
             self.pump.heartbeat()
+            if 'scan' in args and self.pump.active:
+                self.pump.scan_command(args['scan'])
             self.counts = dict(self.pump.counts)
             if not self.pump.active:
                 self.expected_counts = dict(self.pump.counts) if all(self.controller.axes[m['axis']].reference is not None for m in self.pump.members) else {}
@@ -500,7 +552,11 @@ def run(bus=None, stream_in=None, stream_out=None, clock=None):
     """Run until EOF/interrupt; each invocation starts locked with a new nonce."""
     if bus is None:
         from machine import UART
-        bus = MotorBus(UART(1, 115200, tx=5, rx=6, timeout=10))
+        try:
+            uart = UART(1, 115200, tx=5, rx=6, timeout=10, rxbuf=1024)
+        except TypeError:
+            uart = UART(1, 115200, tx=5, rx=6, timeout=10)
+        bus = MotorBus(uart)
     stream_in = stream_in or sys.stdin
     stream_out = stream_out or sys.stdout
     rpc = MotorRPC(bus, clock=clock)
