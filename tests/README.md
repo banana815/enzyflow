@@ -41,6 +41,14 @@ python -m unittest discover -s tests/webcontrol -v
 检查 JavaScript 语法。模拟端到端 HTTP 操作已验证，浏览器执行环境不可用，本次未完成
 浏览器视觉和真实点击验收。模拟服务启动及实机限制见[网页控制台手册](../docs/web-control.md)。
 
+一体化平台另有独立测试：
+
+```bash
+.venv/bin/python -m unittest discover -s tests/webcontrol -p 'test_platform.py' -v
+```
+
+覆盖 BTB 双峰固定斜率、光谱窗口、脲酶平衡模型、位置背景映射、演示电机/光谱仪联动和平台 HTTP 页面。
+
 ## 电脑端光谱仪
 
 光谱仪源码和测试保持独立，沿用已有虚拟环境：

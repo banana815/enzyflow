@@ -31,6 +31,15 @@ def validate_service(current, service, demo):
         raise RuntimeError('电机网页服务仍在运行旧版进程。请停止旧进程后重新运行 ./start-control.sh。')
 
 
+def open_browser(url):
+    opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+    try:
+        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        print('无法自动打开浏览器，请手动访问 '+url, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description='打开 Enzyflow 本机控制台')
     parser.add_argument('--demo', action='store_true')
@@ -54,8 +63,18 @@ def main():
     runtime.mkdir(parents=True, exist_ok=True)
     with open('/tmp/enzyflow-webcontrol-%d.lock' % args.port, 'a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        current = health(url)
-        validate_service(current, args.service, args.demo)
+        if args.service == 'spectrometer':
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from webcontrol.spectrometer_restart import stop_previous
+            try:
+                stop_previous(args.port)
+            except (OSError, RuntimeError) as exc:
+                parser.exit(1, f'{exc}\n')
+            current = None
+        else:
+            current = health(url)
+            validate_service(current, args.service, args.demo)
         if not current:
             if args.handoff_thonny and not args.demo:
                 from thonny_disconnect import handoff
@@ -80,9 +99,7 @@ def main():
                 raise RuntimeError('控制服务未就绪，请查看启动日志。')
     print('Enzyflow '+label+'：'+url, flush=True)
     if not args.no_browser:
-        opener = 'open' if args.service == 'motor' and sys.platform == 'darwin' else 'xdg-open'
-        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        open_browser(url)
 
 
 if __name__ == '__main__':

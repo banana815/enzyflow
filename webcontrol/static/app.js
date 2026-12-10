@@ -294,7 +294,7 @@
         const item = {axis:axis.id, direction, remaining_mm:Number(text)};
         const checkRate = flow => {
           const rpm = flow*1000/(Math.PI*(19.22/2)**2)/axis.lead_mm;
-          if (!(rpm >= 0.1 && rpm <= 2)) throw new Error(`请填写 ID${axis.id} 允许范围内的注射速率。`);
+          if (!(rpm >= 0.1 && flow <= pumpFlowMax(axis.lead_mm))) throw new Error(`请填写 ID${axis.id} 允许范围内的注射速率。`);
           return flow;
         };
         if ($(`pump-plan-${axis.id}`).checked) {
@@ -315,6 +315,10 @@
       });
       if (await post("pump_start", {items, confirmed:true})) toast("已提交注射请求。");
     } catch (error) { showError(error.message); }
+  }
+
+  function pumpFlowMax(lead) {
+    return (state.pump_max_flow_4mm_ml_min ?? (8*Math.PI*(19.22/2)**2/1000)) * lead / 4;
   }
 
   async function anchorAll() {
@@ -360,7 +364,7 @@
     $("estop-button").disabled = false;
     $("estop-banner").hidden = !state.estop_latched;
     $("estop-detail").textContent = state.estop_confirmed === true ? "三轴已失能并确认静止；排除故障后可恢复驱动，无需例行断电，恢复后须核对位置。" : state.estop_confirmed === false ? "停机未确认，请切断电机电源。" : "急停信号已发出，等待反馈。";
-    $("estop-clear").disabled = !live || !controlled || state.connected || state.connecting || state.estop_confirmed === null || busy() || requestInFlight || !$("estop-clear-confirm").checked;
+    $("estop-clear").disabled = !live || !controlled || state.connecting || state.estop_confirmed === null || busy() || requestInFlight || !$("estop-clear-confirm").checked;
     if (!state.estop_latched) $("estop-clear-confirm").checked = false;
     $("drive-restore").disabled = !enabled || !state.capabilities?.includes('drive_restore') || !$("drive-restore-confirm").checked;
     $("drive-restore-confirm").disabled = !enabled;
@@ -374,7 +378,7 @@
     $("port-name").textContent = state.port || "串口待连接";
     $("device-name").textContent = state.demo ? "模拟设备 · 无硬件运动" : (typeof state.device === "string" && state.device) || "ESP32 · USB / RS485";
     $("connect-button").hidden = Boolean(state.connected);
-    $("connect-button").disabled = state.estop_latched || !live || !controlled || Boolean(state.connecting) || requestInFlight || working;
+    $("connect-button").disabled = !live || !controlled || Boolean(state.connecting) || requestInFlight || working;
     $("connect-button").textContent = state.connecting ? "正在连接…" : "连接设备";
     $("disconnect-button").hidden = !state.connected;
     $("disconnect-button").disabled = !live || !controlled || requestInFlight || working || pendingOperation();
@@ -428,7 +432,7 @@
       const lead = axis.lead_mm;
       if (known && lead) {
         const low = Math.ceil(0.1*lead*area/1000*100)/100;
-        const high = Math.floor(2*lead*area/1000*100)/100;
+        const high = Math.floor(pumpFlowMax(lead)*100)/100;
         $(`pump-flow-${id}`).min = low;
         $(`pump-flow-${id}`).max = high;
         $(`pump-rate-${id}`).textContent = `可设 ${low}–${high} mL/min` + (plan.checked ? "" : ` · ${flow.toFixed(2)}倍 · ${(flow*1000/area/lead).toFixed(6)} rpm`);

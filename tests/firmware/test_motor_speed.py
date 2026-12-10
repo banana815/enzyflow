@@ -29,7 +29,7 @@ class SpeedTests(unittest.TestCase):
         self.controller.anchor(1, 100, -1, lead, confirmed=True)
 
     def test_transport_speed_is_two_bytes_and_checksum_valid(self):
-        for rpm in (3, 6, 12, 30):
+        for rpm in (3, 6, 12, 30, 40):
             clock = Clock()
             uart = UART(clock)
             bus = MotorBus(uart, clock=clock)
@@ -41,7 +41,7 @@ class SpeedTests(unittest.TestCase):
             self.assertEqual(len(uart.writes), 1)
 
     def test_invalid_speeds_never_write(self):
-        for rpm in (2, 31, 0, -1, True, 6.0, '6', None, float('nan')):
+        for rpm in (2, 51, 0, -1, True, 6.0, '6', None, float('nan')):
             clock = Clock()
             uart = UART(clock)
             bus = MotorBus(uart, clock=clock)

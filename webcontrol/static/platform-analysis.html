@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="enzyflow-token" content="__ENZYFLOW_TOKEN__">
+  <meta name="theme-color" content="#102f2d">
+  <title>Enzyflow · 实验数据处理</title>
+  <link rel="stylesheet" href="/static/platform.css">
+</head>
+<body>
+<header class="platform-header">
+  <div class="header-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><path d="M7 27V9M14 27V15M21 27V12M28 27V18"/><path d="M4 21h28M4 13h28" opacity=".45"/></svg>
+      <span><span class="brand-title">enzyflow<span class="brand-sub">ALL-IN-ONE LAB</span></span></span>
+    </a>
+    <nav class="platform-nav" aria-label="控制台">
+      <a href="/setup">01 · Setup</a>
+      <a href="/status">02 · 状态台</a>
+      <a class="active" href="/analysis">03 · 数据处理</a>
+    </nav>
+    <div class="header-side"><span id="platform-mode">独立平台 · 本机</span><span class="demo-flag hidden" id="demo-flag">DEMO</span></div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="notice hidden" id="platform-error" role="alert"></div>
+  <div class="page-head">
+    <div><div class="eyebrow">Analysis / BTB & Urease</div><h1>实验数据处理<span class="heading-dot">.</span></h1><p class="sub">BTB 双峰 pH 标定、平台采集文件处理、脲酶平衡反演与导出。</p></div>
+    <div class="badge" id="analysis-ready">等待平台状态</div>
+  </div>
+
+  <section class="status-strip">
+    <div class="stat"><span class="label">当前 pH 标定</span><strong id="analysis-calibration">—</strong><small id="analysis-calibration-detail">—</small></div>
+    <div class="stat"><span class="label">固定点检测体积</span><strong id="analysis-volume">—</strong><small>µL</small></div>
+    <div class="stat"><span class="label">当前实时 pH</span><strong id="analysis-ph">—</strong><small>来自状态台光谱</small></div>
+    <div class="stat"><span class="label">平台数据文件</span><strong id="analysis-file-count">—</strong><small>captures + runs</small></div>
+  </section>
+
+  <div class="grid two">
+    <section class="panel">
+      <div class="panel-h"><div><h2>BTB 双峰 pH 标定</h2><p>y = log10(A607/A450)，拟合 y = a·pH + b。推荐固定斜率 a = 1；pH 越低检测越依赖 A450 的稳定性。</p></div><span class="badge" id="cal-status">未拟合</span></div>
+      <div class="panel-b">
+        <div class="fields">
+          <div class="field"><label for="cal-method">拟合方法</label><select id="cal-method"><option value="fixed">固定斜率 a = 1（推荐）</option><option value="free">自由斜率线性拟合</option><option value="single">单峰 A607 对数线性</option></select></div>
+          <div class="field"><label for="cal-file">导入 CSV（ph,a450,a607）</label><input id="cal-file" type="file" accept=".csv,.txt,.tsv"></div>
+        </div>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>#</th><th>实测 pH</th><th>A450</th><th>A607</th><th>R</th><th></th></tr></thead><tbody id="cal-rows"></tbody></table></div>
+        <div class="actions">
+          <button class="button" id="cal-add">＋ 添加行</button>
+          <button class="button" id="cal-history">载入 BTB 历史六点</button>
+          <button class="button" id="cal-clear">清空</button>
+          <button class="button primary" id="cal-fit">建立标定</button>
+          <button class="button" id="cal-save">保存为状态台 pH 标定</button>
+          <button class="button quiet" id="cal-export">导出标定 CSV</button>
+        </div>
+        <div class="metric-hero mt">
+          <div class="stat"><span class="label">数据点</span><strong id="cal-n">—</strong><small>不同 pH</small></div>
+          <div class="stat"><span class="label">R²</span><strong id="cal-r2">—</strong><small>对数响应空间</small></div>
+          <div class="stat"><span class="label">LOOCV MAE</span><strong id="cal-loocv">—</strong><small>pH 单位</small></div>
+        </div>
+        <p class="sub mt" id="cal-equation">A = f(pH)</p>
+        <p class="sub" id="cal-note">输入实测 pH 与对应的 A450/A607；不要用理论配液 pH 代替实测值。</p>
+        <canvas class="chart mt" id="cal-chart" aria-label="pH 标定曲线"></canvas>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><div><h2>平台数据文件处理</h2><p>处理平台 captures 中的光谱 JSON/CSV，或运行纪录 JSONL；输出 pH、转化率与逐点表格。</p></div><button class="button quiet" id="analysis-refresh">刷新文件</button></div>
+      <div class="panel-b">
+        <div class="inline"><select id="analysis-file" aria-label="平台数据文件"></select><button class="button primary" id="analysis-process">处理选中文件</button><button class="button" id="analysis-download" disabled>下载源文件</button></div>
+        <div class="field mt"><label for="analysis-column">吸光度列名（可选；多列 corrected_A 时填写）</label><input id="analysis-column" type="text" placeholder="例如 100-6.47_corrected_A"></div>
+        <p class="path" id="analysis-file-detail">尚未选择文件</p>
+        <div class="notice hidden" id="analysis-message"></div>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>时间</th><th>速度</th><th>已推 mL</th><th>A450</th><th>A607</th><th>pH</th><th>α %</th><th>来源</th></tr></thead><tbody id="analysis-points"></tbody></table></div>
+        <div class="actions"><button class="button" id="analysis-export" disabled>导出处理结果 CSV</button></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><div><h2>粘贴 CSV / 文本处理</h2><p>支持两种格式：ph,a450,a607；或 wavelength_nm,absorbance（平台导出的光谱 CSV）。</p></div></div>
+      <div class="panel-b">
+        <div class="field"><label for="analysis-paste">粘贴数据</label><textarea id="analysis-paste" rows="9" placeholder="ph,a450,a607&#10;6.2,0.12,0.02"></textarea></div>
+        <div class="field mt"><label for="paste-column">吸光度列名（可选）</label><input id="paste-column" type="text" placeholder="多列 corrected_A 时使用"></div>
+        <div class="actions"><button class="button primary" id="analysis-paste-run">处理粘贴数据</button><button class="button quiet" id="analysis-paste-clear">清空</button></div>
+        <div class="metric-hero mt">
+          <div class="stat"><span class="label">A450</span><strong id="paste-a450">—</strong><small>—</small></div>
+          <div class="stat"><span class="label">A607</span><strong id="paste-a607">—</strong><small>—</small></div>
+          <div class="stat"><span class="label">pH / α</span><strong id="paste-result">—</strong><small>—</small></div>
+        </div>
+        <p class="sub mt" id="paste-note">未处理。</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><div><h2>脲酶平衡模型</h2><p>使用状态台保存的反应信息计算 pH–转化率曲线；曲线是理论模型，不是动力学预测。</p></div><button class="button quiet" id="curve-refresh">重算</button></div>
+      <div class="panel-b">
+        <canvas class="chart" id="analysis-curve" aria-label="pH 转化率曲线"></canvas>
+        <div class="table-wrap mt"><table class="data"><thead><tr><th>pH</th><th>α %</th><th>残余尿素 mM</th></tr></thead><tbody id="curve-rows"></tbody></table></div>
+        <p class="sub mt" id="curve-note">曲线参数来自状态台当前反应信息。</p>
+      </div>
+    </section>
+  </div>
+</main>
+<div class="toast" id="platform-toast" role="status" hidden></div>
+<script src="/static/platform-common.js"></script>
+<script src="/static/platform-analysis.js"></script>
+</body>
+</html>

@@ -13,7 +13,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r webcontrol/requirements.txt
 ./start-control.sh         # 电机：http://127.0.0.1:8765/
 ./start-spectrometer.sh    # 光谱仪：http://127.0.0.1:8766/
+./start-platform.sh        # 一体化平台：http://127.0.0.1:8770/（独立 worktree/端口）
 ```
+
+一体化平台把电机、光谱仪和 BTB/脲酶数据处理放在三个页面中，使用独立的
+`webcontrol/runtime/platform/`，不替换也不停止上面两个旧服务。详见
+[平台说明](docs/platform.md)。
 
 只用电机：安装 `webcontrol/requirements-motor.txt`；只用网页光谱仪：安装 `webcontrol/requirements-spectrometer.txt`。两个脚本都支持 `--demo`、`--no-browser`、`--port`。旧版合并服务仍在运行时，启动器会提示退出旧服务或换端口，不会误用旧页面。迁移前请先正常停止任务、结束光谱记录并断开设备，再退出旧进程。
 
@@ -57,6 +62,7 @@ python3 -m venv .venv
 | Thonny 交互调试 | 打开 [`firmware/motor_debug.py`](firmware/motor_debug.py)，按 F5 | [三轴参数与 Thonny 手册](docs/motor.md) |
 | AS7341 采集 | 板端 [`firmware/main.py`](firmware/main.py) 自动启动 | [固件与接线](docs/firmware.md) |
 | 网页光谱仪 | `./start-spectrometer.sh` | [网页使用手册](docs/web-control.md#usb-spectrometer-web) |
+| 一体化实验平台 | `./start-platform.sh` | [平台说明](docs/platform.md) |
 | 原电脑端光谱仪 CLI | `cd spectrometer && ./run.sh run` | [光谱仪手册](spectrometer/README.md) |
 | 离线检查固件 | `python tools/test_firmware.py` | [测试说明](tests/README.md) |
 | 检查网页控制服务 | `python -m unittest discover -s tests/webcontrol -v` | [测试说明](tests/README.md) |

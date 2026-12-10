@@ -36,6 +36,6 @@ class ContinuousMoveTests(ContinuousResetTests):
         self.call('move_continuous',{'moves':[{'axis':1,'target_mm':20.5,'rpm':6}],'recovery':True,'confirmed':True})
         self.finish();self.assertAlmostEqual(self.call('status',{})['axes'][0]['position_mm'],20.5)
     def test_invalid_speed_and_recovery_atomic_before_writes(self):
-        for moves,recovery in (([{'axis':1,'target_mm':110,'rpm':31}],False),([{'axis':1,'target_mm':110,'rpm':12}],True)):
+        for moves,recovery in (([{'axis':1,'target_mm':110,'rpm':51}],False),([{'axis':1,'target_mm':110,'rpm':12}],True)):
             with self.assertRaises(ValueError):self.rpc.reset.start(moves,12,True,general=True,recovery=recovery)
         self.assertEqual(self.bus.reset_moves,[])

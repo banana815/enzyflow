@@ -48,7 +48,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        frame_ancestors = getattr(self.server, "frame_ancestors", "'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + frame_ancestors + "; base-uri 'none'; form-action 'self'")
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -107,7 +108,8 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8192:
+            limit = getattr(self.server, "max_body", 8192)
+            if not 0 < length <= limit:
                 raise APIError("请求长度无效。")
             if self.headers.get_content_type() != "application/json":
                 raise APIError("请求必须使用 application/json。")

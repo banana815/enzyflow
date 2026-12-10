@@ -1,10 +1,12 @@
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 import test_controller as fixtures
 from webcontrol.controller import Controller, APIError
 from webcontrol.position_store import read
+from webcontrol.transport import ResponseTimeout
 
 class PositionTests(fixtures.ControllerTests):
     # Use the existing motion/session regressions with disk persistence as well.
@@ -22,9 +24,74 @@ class PositionTests(fixtures.ControllerTests):
         self.assertTrue(saved['reliable']);self.assertEqual(saved['axes'][0]['position_mm'],55)
         calls=len(self.jogs())
         self.post('disconnect');self.c.step();self.post('connect');self.c.step()
-        self.post('restore_positions');self.c.step()
         self.assertEqual(self.c.snapshot()['axes'][0]['position_mm'],55)
         self.assertEqual(len(self.jogs()),calls)
+    def test_disconnect_does_not_restore_if_counts_change(self):
+        self.ready()
+        self.post('disconnect');self.c.step()
+        self.transport.state['counts']['1'] += 400
+        self.post('connect');self.c.step()
+        self.assertFalse(self.c.snapshot()['axes'][0]['anchored'])
+        self.assertFalse(read(self.c.position_path)['reliable'])
+        self.assertEqual(self.jogs(), [])
+    def test_long_gap_even_with_same_counts_requires_remeasurement(self):
+        self.ready()
+        self.post('disconnect');self.c.step()
+        self.c.saved_positions['saved_at'] = (datetime.now(timezone.utc) - timedelta(seconds=61)).isoformat()
+        self.post('connect');self.c.step()
+        self.assertFalse(self.c.snapshot()['axes'][0]['anchored'])
+        self.assertFalse(self.c.snapshot()['position_reconnect_eligible'])
+        with self.assertRaisesRegex(APIError, '近期'):
+            self.post('restore_positions')
+    def test_resumed_idle_poll_with_repeated_firmware_timestamp_is_not_fresh(self):
+        self.ready()
+        self.post('anchor', positions=[dict(axis=i, mm=mm) for i, mm in enumerate((100, 30, 30), 1)],
+                  confirmed=True)
+        self.c.step()
+        raw = self.transport.request
+        def cached(op, args):
+            state = raw(op, args)
+            state['last_feedback_ms'] = 42
+            return state
+        with patch.object(self.transport, 'request', side_effect=cached):
+            self.clock.now = 2
+            self.c.step()
+            stale = (datetime.now(timezone.utc) - timedelta(seconds=61)).isoformat()
+            self.c.saved_positions['saved_at'] = stale
+            self.clock.now = 4.1
+            self.c.step()
+        self.assertEqual(self.c.saved_positions['saved_at'], stale)
+        self.assertFalse(self.c.snapshot()['position_reconnect_eligible'])
+    def test_idle_timeout_without_stop_receipt_still_cannot_restore(self):
+        self.ready()
+        with patch.object(self.transport, 'request', side_effect=ResponseTimeout('超时')):
+            self.clock.now = 2
+            self.c.step()
+        self.assertFalse(read(self.c.position_path)['reliable'])
+        self.assertFalse(self.c.snapshot()['position_reconnect_eligible'])
+    def test_manual_save_positions_writes_current_checkpoint(self):
+        self.ready()
+        before = len(self.transport.calls)
+        self.post('save_positions')
+        self.c.step()
+        self.assertEqual(self.transport.calls[before:], [('status', {})])
+        saved = read(self.c.position_path)
+        self.assertTrue(saved['reliable'])
+        self.assertEqual(saved['axes'][0]['position_mm'], 51)
+
+    def test_idle_poll_and_manual_save_cannot_revalidate_invalid_checkpoint(self):
+        self.ready()
+        self.post('anchor', positions=[dict(axis=i, mm=mm) for i, mm in enumerate((100, 30, 30), 1)],
+                  confirmed=True)
+        self.c.step()
+        self.c._mark_positions_pending('回执丢失')
+        self.clock.now += 2.1
+        self.c.step()
+        self.assertFalse(read(self.c.position_path)['reliable'])
+        self.post('save_positions')
+        self.c.step()
+        self.assertFalse(read(self.c.position_path)['reliable'])
+
     def test_crash_marker_blocks_stale_position_restore(self):
         self.ready()
         self.post('move',axis=1,target_mm=60,rpm=12);self.c.step()

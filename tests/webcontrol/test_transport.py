@@ -12,7 +12,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "firmware/lib"), str(ROOT / "tests/firmwar
 from enzyflow.motor_web import MotorRPC
 from test_motor_safety import FakeClock
 from test_motor_speed import SpeedBus
-from webcontrol.transport import ConnectionFailure, DeviceError, SerialTransport, esp32_ports, port_holder
+from test_syringe_pump import FlowBus
+from webcontrol.transport import ConnectionFailure, DeviceError, ResponseTimeout, SerialTransport, esp32_ports, port_holder
 
 
 class PortDiscoveryTests(unittest.TestCase):
@@ -70,19 +71,25 @@ class Wire:
         self.requests = []
         self.modify_response = None
         self.closed = False
+        self.input = bytearray()
+        self.write_sizes = []
 
     @property
     def in_waiting(self):
         return len(self.output)
 
     def write(self, data):
-        if data.startswith(b"{"):
-            request = json.loads(data)
+        self.write_sizes.append(len(data))
+        self.input.extend(data)
+        if self.input.endswith(b"\n"):
+            request = json.loads(self.input)
+            self.input.clear()
             self.requests.append(request)
             response = self.rpc.handle(request)
             if self.modify_response:
                 response = self.modify_response(response)
-            self.output.extend(json.dumps(response).encode() + b"\n")
+            if response is not None:
+                self.output.extend(json.dumps(response).encode() + b"\n")
         return len(data)
 
     def flush(self):
@@ -179,6 +186,34 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ConnectionFailure):
             self.transport.request("jog", {"axis": 1, "delta_mm": 1, "rpm": 12})
         self.assertEqual(len(self.bus.moves), 1)
+
+    def test_long_dual_axis_start_is_one_paced_request(self):
+        clock = FakeClock()
+        self.wire.rpc = MotorRPC(FlowBus(clock), clock, session=self.transport.session)
+        self.ready()
+        for ident in (2, 3):
+            self.transport.request("anchor", {"axis": ident, "mm": 30, "sign": -1, "lead": 4, "confirmed": True})
+        from enzyflow.syringe_pump import AREA_MM2
+        self.wire.write_sizes.clear()
+        result = self.transport.request("pump_start", {"confirmed": True, "items": [
+            {"axis": i, "direction": 1, "remaining_mm": 40, "flow_ml_min": .5,
+             "target_volume_ml": 2.5,
+             "segments": [{"distance_mm": 2500 / AREA_MM2, "flow_ml_min": .5}]} for i in (2, 3)
+        ]})
+        self.assertTrue(result["pump"]["active"])
+        self.assertGreater(sum(self.wire.write_sizes), 256)
+        self.assertLessEqual(max(self.wire.write_sizes), 64)
+        self.assertEqual([r["op"] for r in self.wire.requests].count("pump_start"), 1)
+
+    def test_missing_reply_does_not_imply_standstill_or_retry(self):
+        self.ready()
+        self.wire.modify_response = lambda _: None
+        self.transport.timeout = .01
+        with self.assertRaisesRegex(ResponseTimeout, "未确认设备停稳"):
+            self.transport.request("jog", {"axis": 1, "delta_mm": .5, "rpm": 12})
+        self.assertEqual(len(self.bus.moves), 1)
+        self.assertEqual([r["op"] for r in self.wire.requests].count("jog"), 1)
+        self.assertTrue(self.wire.closed)
 
 
 if __name__ == "__main__":

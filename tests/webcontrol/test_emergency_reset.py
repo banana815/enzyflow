@@ -5,7 +5,7 @@ import unittest
 import test_controller as fixtures
 from webcontrol.controller import Controller, APIError
 from webcontrol.demo import DemoTransport
-from webcontrol.transport import SerialTransport, ConnectionFailure
+from webcontrol.transport import SerialTransport, ConnectionFailure, DeviceError
 
 class EmergencyResetTests(unittest.TestCase):
     setUp=fixtures.ControllerTests.setUp
@@ -38,6 +38,29 @@ class EmergencyResetTests(unittest.TestCase):
         self.c.step()
         self.assertFalse(self.c.snapshot()['estop_latched'])
         self.assertTrue(self.c.snapshot()['connected'])
+        self.assertEqual([a['position_mm'] for a in self.c.snapshot()['axes']], [51, 100, 100])
+        self.assertFalse(any(op in ('pump_start', 'move_continuous') for op, _ in self.transport.calls))
+
+    def test_emergency_during_motion_does_not_reuse_idle_reference(self):
+        self.ready_all()
+        self.post('move', axis=1, target_mm=100, rpm=12)
+        self.c.step()
+        self.post('emergency_stop')
+        self.c.step()
+        self.post('clear_estop', confirmed=True)
+        self.c.step()
+        self.assertFalse(self.c.snapshot()['estop_latched'])
+        self.assertTrue(all(not a['anchored'] for a in self.c.snapshot()['axes']))
+
+    def test_power_cycle_or_slip_after_emergency_requires_new_anchor(self):
+        self.ready_all()
+        self.post('emergency_stop')
+        self.c.step()
+        self.assertIsNotNone(self.c.emergency_position_reference)
+        self.transport.state['counts']['3'] += 1000
+        self.post('clear_estop', confirmed=True)
+        self.c.step()
+        self.assertFalse(self.c.snapshot()['estop_latched'])
         self.assertTrue(all(not a['anchored'] for a in self.c.snapshot()['axes']))
     def test_recovery_failure_keeps_latch_and_never_replays_job(self):
         self.ready_all();self.post('emergency_stop');self.c.step()
@@ -50,6 +73,24 @@ class EmergencyResetTests(unittest.TestCase):
         self.assertTrue(self.c.snapshot()['estop_latched'])
         self.assertFalse(self.c.snapshot()['connected'])
         self.assertIn('driver fault',self.c.snapshot()['last_error'])
+
+    def test_recovery_device_error_keeps_usb_connected_for_retry(self):
+        self.ready_all();self.post('emergency_stop');self.c.step()
+        original=self.transport.request
+        fail_once=[True]
+        def fail(op,args=None):
+            if op=='restore_drives' and fail_once[0]:
+                fail_once[0]=False
+                raise DeviceError('驱动器未就绪')
+            return original(op,args)
+        self.transport.request=fail
+        self.post('clear_estop',confirmed=True);self.c.step()
+        self.assertTrue(self.c.snapshot()['estop_latched'])
+        self.assertTrue(self.c.snapshot()['connected'])
+        self.assertIn('驱动器未就绪',self.c.snapshot()['last_error'])
+        self.post('clear_estop',confirmed=True);self.c.step()
+        self.assertFalse(self.c.snapshot()['estop_latched'])
+        self.assertTrue(self.c.snapshot()['connected'])
 
     def test_emergency_signal_occurs_inside_inflight_jog_not_next_worker_step(self):
         self.ready_all();signals=[]
@@ -76,6 +117,51 @@ class EmergencyResetTests(unittest.TestCase):
         self.transport.emergency_stop=lambda:signals.append(1)
         self.post('emergency_stop');self.post('emergency_stop')
         self.assertEqual(signals,[1])
+    def test_estop_interrupts_recovery_even_while_latched(self):
+        self.ready_all()
+        self.post('emergency_stop')
+        self.c.step()
+        original_request = self.transport.request
+        original_emergency = self.transport.emergency_stop
+        calls = []
+        def urgent():
+            calls.append('sent')
+            original_emergency()
+        def interrupt(op, args=None):
+            if op == 'restore_drives':
+                self.assertTrue(self.c.snapshot()['estop_latched'])
+                self.post('emergency_stop')
+                self.assertEqual(calls, ['sent'])
+                raise ConnectionFailure('out-of-band interruption')
+            return original_request(op, args)
+        self.transport.emergency_stop = urgent
+        self.transport.request = interrupt
+        self.post('clear_estop', confirmed=True)
+        self.c.step()
+        self.assertTrue(self.c.emergency_pending)
+        self.c.step()
+        result = self.c.snapshot()
+        self.assertTrue(result['estop_latched'])
+        self.assertTrue(result['estop_confirmed'])
+        self.assertFalse(result['connected'])
+
+    def test_unverified_reenable_reply_triggers_emergency_and_keeps_latch(self):
+        self.ready_all()
+        self.post('emergency_stop')
+        self.c.step()
+        original = self.transport.request
+        def invalid(op, args=None):
+            response = original(op, args)
+            if op == 'restore_drives':
+                response['driver_states'] = response['driver_states'][:2]
+            return response
+        self.transport.request = invalid
+        self.post('clear_estop', confirmed=True)
+        self.c.step()
+        self.assertTrue(self.c.emergency_pending)
+        self.c.step()
+        self.assertTrue(self.c.snapshot()['estop_latched'])
+        self.assertTrue(self.c.snapshot()['estop_confirmed'])
     def test_reset_three_targets_at_30_rpm(self):
         self.ready_all()
         self.post('reset_positions',moves=[{'axis':1,'target_mm':55},{'axis':2,'target_mm':99},{'axis':3,'target_mm':102}],rpm=30,confirmed=True)

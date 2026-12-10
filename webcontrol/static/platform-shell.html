@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#102f2d">
+  <title>Enzyflow · 实验平台</title>
+  <link rel="stylesheet" href="/static/platform.css">
+  <style>
+    body.shell-page{overflow:hidden}
+    .shell-nav-button{border:0;background:transparent;padding:8px 15px;border-radius:7px;color:#a9d4ca;font-size:13px;font-weight:650;white-space:nowrap}
+    .shell-nav-button:hover{background:#17443d;color:#fff}
+    .shell-nav-button.active{background:#d8efe7;color:#0b4b43}
+    .shell-main{height:calc(100vh - 75px);min-height:420px;background:var(--bg)}
+    .shell-frame{display:none;width:100%;height:100%;border:0;background:var(--bg)}
+    .shell-frame.active{display:block}
+    body.embedded .platform-header{display:none}
+    body.embedded .wrap{padding-top:14px}
+    @media(max-width:680px){.shell-main{height:calc(100vh - 125px)}}
+  </style>
+</head>
+<body class="shell-page">
+<header class="platform-header">
+  <div class="header-inner">
+    <a class="brand" href="#setup">
+      <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><path d="M7 27V9M14 27V15M21 27V12M28 27V18"/><path d="M4 21h28M4 13h28" opacity=".45"/></svg>
+      <span><span class="brand-title">enzyflow<span class="brand-sub">ALL-IN-ONE LAB</span></span></span>
+    </a>
+    <nav class="platform-nav" aria-label="控制台">
+      <button class="shell-nav-button active" data-view="setup">01 · Setup</button>
+      <button class="shell-nav-button" data-view="status">02 · 状态台</button>
+      <button class="shell-nav-button" data-view="analysis">03 · 数据处理</button>
+    </nav>
+    <div class="header-side"><span>单页切换 · 设备连接复用</span><span class="demo-flag hidden" id="shell-demo">DEMO</span></div>
+  </div>
+</header>
+<main class="shell-main">
+  <iframe class="shell-frame active" id="frame-setup" data-view="setup" src="/setup?embed=1" title="Setup 控制台"></iframe>
+  <iframe class="shell-frame" id="frame-status" data-view="status" src="/status?embed=1" title="状态台"></iframe>
+  <iframe class="shell-frame" id="frame-analysis" data-view="analysis" src="/analysis?embed=1" title="数据处理"></iframe>
+</main>
+<script src="/static/platform-shell.js"></script>
+</body>
+</html>

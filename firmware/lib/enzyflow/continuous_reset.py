@@ -4,6 +4,7 @@ Driver owns the final pulse count; software polls direction, progress, bounds,
 standstill and a host lease. Never repeats a position/start instruction.
 """
 from enzyflow.motor_safety import number, TOLERANCE_PULSES
+from enzyflow.motor_bus import MotorBus
 
 
 class ContinuousReset:
@@ -31,8 +32,8 @@ class ContinuousReset:
             raise ValueError('已有运动或停止故障，禁止复位')
         if confirmed is not True or type(moves) is not list or not (1 <= len(moves) <= 3 if general else len(moves) == 3):
             raise ValueError('连续复位需要确认三轴目标')
-        if type(rpm) is not int or not 3 <= rpm <= 30:
-            raise ValueError('复位速度必须为3..30rpm整数')
+        if type(rpm) is not int or not MotorBus.MIN_RPM <= rpm <= MotorBus.MAX_RPM:
+            raise ValueError('复位速度必须为%d..%drpm整数' % (MotorBus.MIN_RPM, MotorBus.MAX_RPM))
         plans, members = {}, []
         for move in moves:
             if type(move) is not dict or set(move) not in ({'axis', 'target_mm'}, {'axis', 'target_mm', 'rpm'}):
@@ -41,8 +42,8 @@ class ContinuousReset:
             if axis.ident in plans or axis.reference is None:
                 raise ValueError('复位轴重复或未建立本次位置基准')
             rate = move.get('rpm', rpm)
-            if type(rate) is not int or not 3 <= rate <= 30:
-                raise ValueError('运动速度必须为3..30rpm整数')
+            if type(rate) is not int or not MotorBus.MIN_RPM <= rate <= MotorBus.MAX_RPM:
+                raise ValueError('运动速度必须为%d..%drpm整数' % (MotorBus.MIN_RPM, MotorBus.MAX_RPM))
             current = self.c.position(axis.ident)
             target = number(move['target_mm'])
             if recovery:
@@ -77,7 +78,7 @@ class ContinuousReset:
         if not general and set(plans) != set(self.c.axes):
             raise ValueError('必须包含已配置的三根轴')
         baseline = {i:self.c._stable(i) for i in self.c.axes}
-        if any(abs(baseline[i]-plans[i]['before'])>TOLERANCE_PULSES for i in plans):
+        if any(abs(baseline[i]-plans[i]['before']) > TOLERANCE_PULSES for i in plans):
             raise ValueError('启动前编码器发生变化')
         self.plans, self.members, self.counts = plans, members, dict(baseline)
         self.baseline, self.recovery = baseline, recovery

@@ -21,6 +21,10 @@ class ConnectionFailure(RuntimeError):
     pass
 
 
+class ResponseTimeout(ConnectionFailure):
+    pass
+
+
 class DeviceError(RuntimeError):
     """A valid device response rejected an operation; the channel still works."""
 
@@ -214,7 +218,7 @@ class SerialTransport:
                 return value
         if startup and (b"ImportError" in noise or b"motor_web" in noise):
             raise ConnectionFailure("ESP32 尚未安装网页控制固件，请先执行项目部署步骤。")
-        raise ConnectionFailure("ESP32 响应超时；运动结果可能不明，已停止且不会自动重试。")
+        raise ResponseTimeout("ESP32 响应超时；未确认设备停稳，不会自动重试。")
 
     def request(self, op, args=None):
         if not self.session:
@@ -224,7 +228,13 @@ class SerialTransport:
         request = {"id": request_id, "seq": self.seq, "session": self.session,
                    "op": op, "args": args or {}}
         try:
-            self._write(json.dumps(request, separators=(",", ":")).encode() + b"\n")
+            line = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+            # Pace long JSON lines on the ESP32-S3 console instead of flooding
+            # its small RX buffer. This is one request, never a resend.
+            for offset in range(0, len(line), 64):
+                if offset:
+                    time.sleep(0.005)
+                self._write(line[offset:offset + 64])
             response = self._read_record(self.timeout)
             if (response.get("id") != request_id or response.get("session") != self.session
                     or response.get("seq") != self.seq):
