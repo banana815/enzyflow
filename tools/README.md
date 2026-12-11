@@ -48,13 +48,13 @@ THONNY_PYTHON=/path/to/thonny/python
 
 ```bash
 # 先备份；生成文件副本和manifest.json
-$THONNY_PYTHON tools/board_tool.py backup backups/manual_before_update_YYYYMMDD_HHMMSS
+"$THONNY_PYTHON" tools/board_tool.py backup backups/manual_before_update_YYYYMMDD_HHMMSS
 
 # 上传firmware下的.py，写临时文件、校验SHA256后替换；main.py最后安装
-$THONNY_PYTHON tools/board_tool.py deploy firmware
+"$THONNY_PYTHON" tools/board_tool.py deploy firmware
 
 # 板端假总线验证：不创建电机UART，不运动
-$THONNY_PYTHON tools/board_tool.py exec tools/motor_diagnostics/verify_on_board.py
+"$THONNY_PYTHON" tools/board_tool.py exec tools/motor_diagnostics/verify_on_board.py
 ```
 
 `deploy` 不会自动备份，也不会删除板上其他文件。部署根目录的相对路径直接映射到板上根目录；
