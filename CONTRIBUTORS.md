@@ -1,7 +1,13 @@
-# Contributors
+# Documentation Authorship and Contributors
 
-Thank you to everyone who helps develop, test, document, and maintain Enzyflow.
+## Source document authorship
 
-- [@LFeng](https://github.com/LFeng)
+- **Author of the supplied course technical report:** [@LFeng](https://github.com/LFeng).
+- **Repository uploader and maintainer:** [@banana815](https://github.com/banana815), acting on LFeng's behalf.
 
-This acknowledgement list is maintained by the project. GitHub's automatically generated contributor graph is based on commit attribution and may differ from this list.
+The project technical overview in `docs/project-overview.md` is based on the course report authored by LFeng. Uploading or committing the source material to this repository does not transfer its authorship to the uploader.
+
+## GitHub Insights
+
+GitHub's automatically generated Contributors section is based on commit attribution. It is separate from this source-document authorship record. The GitHub connector used for repository updates records the authenticated repository account as the commit author/committer; it does not expose fields to set a different commit author. Therefore the existing upload commits remain attributed to `banana815`, while LFeng's authorship is explicitly credited here. Do not rewrite or fabricate author metadata.
+

@@ -130,6 +130,10 @@ archive/        历史代码和迁移资料
 
 虚拟环境、设备运行状态、校准文件和本机采集数据保存在各自的 `runtime/` 目录，不应作为通用源码提交。
 
+## 文档来源与作者
+
+项目技术概览参考课程技术报告《Group5-制造工程训练课程技术报告》，该来源文档作者为 [@LFeng](https://github.com/LFeng)。[@banana815](https://github.com/banana815) 负责代为上传和维护 GitHub 仓库。来源文档作者与 GitHub 提交者是不同角色；GitHub Insights 的 Contributors 统计仍以实际提交作者归属为准。
+
 ## 贡献者
 
 感谢所有参与开发、实验、测试和文档维护的贡献者。人工维护的致谢名单见 [CONTRIBUTORS.md](CONTRIBUTORS.md)；GitHub Insights 中的 Contributors 统计由实际提交记录自动生成。
