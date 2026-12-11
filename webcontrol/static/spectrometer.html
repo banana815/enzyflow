@@ -55,6 +55,13 @@
           <label class="input-label sp-device-label">校正记录<select id="sp-history"><option value="">暂无记录</option></select></label>
           <button class="button button-primary sp-live" id="sp-history-load">载入并继续</button>
         </div>
+        <form id="sp-history-save-form" class="mapping-form">
+          <label class="input-label">文件名<input id="sp-history-name" type="text" maxlength="85" placeholder="留空使用时间戳"></label>
+          <label class="input-label">保存位置<input id="sp-history-location" type="text" maxlength="225" placeholder="例如：实验一/光谱仪 A" required></label>
+          <button class="button button-secondary sp-live" id="sp-history-save-as" type="submit" disabled>另存当前校准</button>
+        </form>
+        <p class="setup-footnote">位置为历史校正目录内的相对路径，填 <code>.</code> 保存到根目录。同名文件不会覆盖。</p>
+        <p id="sp-history-save-directory" class="setup-footnote"></p>
         <p id="sp-profile-state" class="setup-footnote" role="status"></p>
       </fieldset>
       <div class="sp-controls">

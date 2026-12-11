@@ -63,8 +63,18 @@ def main():
     runtime.mkdir(parents=True, exist_ok=True)
     with open('/tmp/enzyflow-webcontrol-%d.lock' % args.port, 'a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        current = health(url)
-        validate_service(current, args.service, args.demo)
+        if args.service == 'spectrometer':
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from webcontrol.spectrometer_restart import stop_previous
+            try:
+                stop_previous(args.port)
+            except (OSError, RuntimeError) as exc:
+                parser.exit(1, f'{exc}\n')
+            current = None
+        else:
+            current = health(url)
+            validate_service(current, args.service, args.demo)
         if not current:
             if args.handoff_thonny and not args.demo:
                 from thonny_disconnect import handoff

@@ -154,6 +154,17 @@ class BusTests(unittest.TestCase):
             self.assertEqual(packet[11], sum(packet[:11]) & 255)
             self.assertEqual(packet[12], 0x5C)
 
+    def test_syringe_velocity_accepts_new_limit_and_rejects_overspeed(self):
+        ack = bytes([0xC5, 2, 0xF1, 1])
+        bus = self.make_bus(reply=lambda data: [(1, ack + bytes([sum(ack) & 255, 0x5C]))])
+        bus._velocity(2, -2.81)
+        packet, = self.uart.writes
+        self.assertEqual(packet[:5], bytes([0xC5, 2, 0xF1, 1, 100]))
+        self.assertAlmostEqual(struct.unpack('>f', packet[5:9])[0], 2.81, places=6)
+        with self.assertRaises(ValueError):
+            bus._velocity(2, 2.82)
+        self.assertEqual(len(self.uart.writes), 1)
+
     def test_invalid_inputs_never_write(self):
         bus = self.make_bus()
         for motor_id in (0, -1, 256, 1.0, True, float("nan"), float("inf"), "1"):

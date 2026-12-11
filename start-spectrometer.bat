@@ -15,7 +15,7 @@ if errorlevel 1 (
 if errorlevel 1 (
     "%PYTHON%" -m pip install -r webcontrol\requirements-spectrometer.txt || goto failed
 )
-"%PYTHON%" -m webcontrol.spectrometer_server %*
+"%PYTHON%" -m webcontrol.spectrometer_server --replace %*
 if errorlevel 1 goto failed
 exit /b 0
 :failed

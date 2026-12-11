@@ -176,7 +176,7 @@ class MotorWebTests(unittest.TestCase):
     def test_invalid_numbers_and_unexpected_args_fail_closed(self):
         for args in ({'axis': 1, 'delta_mm': float('nan')},
                      {'axis': 1, 'delta_mm': 1, 'rpm': True},
-                     {'axis': 1, 'delta_mm': 1, 'rpm': 31},
+                     {'axis': 1, 'delta_mm': 1, 'rpm': 51},
                      {'axis': 1, 'delta_mm': 1, 'code': 'print(1)'},
                      {'axis': 1, 'delta_mm': 2}):
             with self.subTest(args=args):

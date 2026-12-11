@@ -1,9 +1,11 @@
 """USB separation and camera lifecycle; no real devices are opened."""
 from contextlib import ExitStack
+from itertools import count
 import json
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -31,6 +33,8 @@ class IdentityTests(unittest.TestCase):
         original = device(driver=driver)
         renamed = device('/dev/video6', driver=driver)
         self.assertEqual(select_camera([renamed],identity(original)).path,'/dev/video6')
+        self.assertEqual(select_camera([renamed],dict(identity(original), path='/dev/video6',
+                                                      driver=driver, capture=True, index=0)).path,'/dev/video6')
         for devices in ([original,renamed],[device(driver=driver,by_id='different')],[]):
             with self.assertRaises(ValueError):select_camera(devices,identity(original))
 
@@ -85,8 +89,8 @@ class CameraWorkerTests(unittest.TestCase):
         self.service.close()
         self.tmp.cleanup()
 
-    def wait(self,predicate):
-        end=time.monotonic()+7
+    def wait(self,predicate,timeout=7):
+        end=time.monotonic()+timeout
         while time.monotonic()<end:
             s=self.service.snapshot()
             if predicate(s):return s
@@ -348,7 +352,7 @@ class CameraWorkerTests(unittest.TestCase):
             s=self.start()
             self.assertEqual(s['dark']['metadata']['id'],dark_id)
 
-    def test_halogen_reference_restores_and_exports_ratios(self):
+    def test_halogen_reference_restores_with_changed_usb_id_and_exports_ratios(self):
         import numpy as np
         from spectrometer.spectro.camera import SyntheticSource
         level=[10]
@@ -366,7 +370,8 @@ class CameraWorkerTests(unittest.TestCase):
             ref=s['halogen']['id']
             self.assertEqual(s['halogen']['frames'],32)
             self.assertEqual(s['processing']['buffer_size'],8)
-            reference=json.loads((Path(self.tmp.name)/'demo-halogen-reference.json').read_text())
+            reference_path=Path(self.tmp.name)/'demo-halogen-reference.json'
+            reference=json.loads(reference_path.read_text())
             self.assertAlmostEqual(reference['record']['intensity'][0],100)
             self.assertEqual(reference['record']['stats']['buffer_len'],32)
             level[0]=60
@@ -389,9 +394,14 @@ class CameraWorkerTests(unittest.TestCase):
             self.assertTrue(exported['record']['stats']['saturated'])
             self.assertFalse(exported['record']['saturation']['block'])
             self.apply({'op':'saturation_settings','block':True,'threshold':200},lambda s:s['record']['photometry']['active'] and not s['record']['stats']['saturated'])
-
-
+            self.apply({'op':'history_save_as','name':'blank','location':'run-1'},
+                       lambda s:s.get('active_history')=='saved:run-1/blank.json')
+            snapshot = json.loads((Path(self.tmp.name)/'demo-calibrations/saved/run-1/blank.json').read_text())
+            self.assertEqual(snapshot['reference']['id'],ref)
+            self.assertEqual(snapshot['dark']['metadata']['id'],snapshot['reference']['record']['dark_correction']['metadata']['id'])
             self.service.close()
+            reference['binding']['by_id']='old-usb-path'
+            reference_path.write_text(json.dumps(reference))
             self.service=Spectrometer(demo=True,data_dir=self.tmp.name)
             s=self.start()
             self.assertEqual(s['halogen']['id'],ref)
@@ -478,12 +488,111 @@ class CameraWorkerTests(unittest.TestCase):
             exported = json.loads((Path(self.tmp.name)/'captures/draft_roi.json').read_text())
             self.assertEqual(exported['reference']['id'],new_reference)
 
+    def test_named_baseline_creates_new_normalization_file_without_overwrite(self):
+        import numpy as np
+        from spectrometer.spectro.camera import SyntheticSource
+        from webcontrol.calibration_history import CalibrationHistory
+
+        level = [10]
+        def frame(source):
+            return np.full((720,1280,3),level[0],dtype=np.uint8)
+
+        with patch.object(SyntheticSource, 'read', frame):
+            self.start()
+            self.apply({'op':'dark_start','frames':8,'full_frame':True,'confirmed':True},
+                       lambda s:s['dark']['status']=='collecting')
+            self.wait(lambda s:s['dark']['status']=='ready')
+            level[0] = 110
+            self.apply({'op':'calibrate','points':[[0,400],[640,550],[1279,700]]},
+                       lambda s:s['wavelength_calibration']['saved'])
+            finish_save = Event()
+            original_save = CalibrationHistory.save_snapshot
+
+            def paused_save(history, *args):
+                if not finish_save.wait(7):
+                    raise TimeoutError('Waiting for the saving state')
+                return original_save(history, *args)
+
+            with patch.object(CalibrationHistory, 'save_snapshot', paused_save):
+                self.service.command({'op':'halogen_capture','confirmed':True,
+                                      'new_baseline_name':'位置100','capture_id':'first'})
+                try:
+                    saving = self.wait(lambda s:(s.get('halogen_capture') or {}).get('status')=='saving')
+                    self.assertTrue(saving['connected'])
+                    self.assertEqual(saving['halogen_capture']['capture_id'], 'first')
+                    self.assertEqual(saving['halogen_capture']['count'], 32)
+                finally:
+                    finish_save.set()
+                first = self.wait(lambda s:(s.get('halogen_capture') or {}).get('status')=='ready')
+            completed_at = first['halogen_capture']['frame_seq']
+            self.assertIsInstance(completed_at, int)
+            first = self.wait(lambda s:s['record']['seq'] >= completed_at)
+            chosen = first['halogen_capture']['history_id']
+            self.assertEqual(chosen, 'saved:位置100.json')
+            ref_id = first['halogen']['id']
+            entry = next(e for e in first['history'] if e['id']==chosen)
+            self.assertTrue(entry['reference'] and entry['peaks'])
+            path = Path(first['history_save_directory']) / '位置100.json'
+            original = path.read_bytes()
+            level[0] = 140
+            alternate = self.apply({'op':'halogen_capture','confirmed':True},
+                                   lambda s:s['halogen']['id']!=ref_id)
+            self.assertNotEqual(alternate['halogen']['id'], ref_id)
+            loaded = self.apply({'op':'history_load','id':chosen,'strict_reference':True},
+                                lambda s:s['halogen']['id']==ref_id)
+            self.assertTrue(loaded['record']['photometry']['active'])
+            self.assertEqual(path.read_bytes(), original)
+
     def test_invalid_settings_do_not_kill_capture(self):
         self.start()
         s=self.apply({'op':'roi','x':-1,'y':0,'w':10,'h':8},lambda s:bool(s['error']))
         self.assertTrue(s['connected'])
         self.assertNotEqual(s['record']['roi']['x'],-1)
         self.apply({'op':'processing','average':1,'smooth':False,'hold':False},lambda s:s['error'] is None)
+
+    def test_scan_frame_is_tagged_even_if_requested_baseline_cannot_load(self):
+        self.start()
+        requested = 'saved:missing-point.json'
+        state = self.apply({'op':'history_load','id':requested,'strict_reference':True,'scan_token':'missing-test'},
+                           lambda s:(s.get('record') or {}).get('scan_token') == 'missing-test')
+        record = state['record']
+        self.assertTrue(state['connected'])
+        self.assertEqual(record['scan_expected_history_id'], requested)
+        self.assertIsNone(record['scan_history_id'])
+        self.assertTrue(record['scan_load_error'])
+        self.assertTrue(record['intensity'])
+
+    def test_scan_averages_three_disjoint_batches_of_sixteen_frames(self):
+        import numpy as np
+        from spectrometer.spectro.camera import SyntheticSource
+
+        numbers = count()
+
+        def frame(source):
+            return np.full((720, 1280, 3), 40 + next(numbers) % 64, dtype=np.uint8)
+
+        with patch.object(SyntheticSource, 'read', frame):
+            self.start()
+            self.apply({'op':'processing', 'average':3, 'smooth':False, 'hold':True},
+                       lambda s:s['record']['stats']['hold_peaks'])
+            self.service.command({'op':'history_load', 'id':'saved:missing-point.json',
+                                  'strict_reference':True, 'scan_token':'three-batches', 'scan_samples':3})
+            self.wait(lambda _: len((self.service.scan_snapshot()[1] or {}).get('samples', [])) == 3,
+                      timeout=12)
+            connected, capture = self.service.scan_snapshot()
+            self.assertTrue(connected)
+            self.assertEqual(capture['token'], 'three-batches')
+            records = [sample['record'] for sample in capture['samples']]
+            self.assertEqual([b['seq']-a['seq'] for a,b in zip(records, records[1:])], [16, 16])
+            for record in records:
+                end = record['seq']
+                expected = sum(40 + (seq-1) % 64 for seq in range(end-15, end+1)) / 16
+                self.assertEqual(record['stats']['buffer_len'], 16)
+                self.assertFalse(record['stats']['hold_peaks'])
+                self.assertAlmostEqual(record['intensity'][0], expected)
+                self.assertAlmostEqual(record['luminance'][0], expected)
+                self.assertFalse(record['photometry']['active'])
+            self.assertEqual(self.service.snapshot()['processing']['buffer_size'], 3)
 
     def test_camera_failure_does_not_reconnect(self):
         from spectrometer.spectro.camera import SyntheticSource
@@ -493,18 +602,43 @@ class CameraWorkerTests(unittest.TestCase):
             self.assertEqual(read.call_count,1)
             self.assertFalse(self.service.snapshot()['connected'])
 
-    def test_calibration_only_restores_matching_identity_and_resolution(self):
+    def test_calibration_ignores_usb_id_but_requires_matching_resolution(self):
         self.start()
         self.apply({'op':'calibrate','points':[[0,400],[640,550],[1279,700]]},lambda s:s['record']['calibration'] is not None)
         self.service.close()
+        path=Path(self.tmp.name)/'demo-calibration.json'
+        saved=json.loads(path.read_text())
+        saved['binding']['by_id']='old-usb-path'
+        path.write_text(json.dumps(saved))
         self.service.command({'op':'connect'})
         self.wait(lambda s:s['connected'])
         self.assertIsNotNone(self.service.snapshot()['record']['calibration'])
         self.service.close()
-        path=Path(self.tmp.name)/'demo-calibration.json'
-        saved=json.loads(path.read_text());saved['binding']['width']=640;path.write_text(json.dumps(saved))
+        saved['binding']['width']=640
+        path.write_text(json.dumps(saved))
         self.service.command({'op':'connect'})
         self.wait(lambda s:s['connected'])
         self.assertIsNone(self.service.snapshot()['record']['calibration'])
+
+    def test_save_as_keeps_two_wavelength_calibrations_selectable_after_restart(self):
+        self.start()
+        keys = []
+        ids = []
+        for offset in (0, 10):
+            state = self.apply({'op':'calibrate','points':[[0,400+offset],[640,550+offset],[1279,700+offset]]},
+                               lambda s:(s['record']['calibration'] or {}).get('calibration_id') not in [None, *ids])
+            ids.append(state['record']['calibration']['calibration_id'])
+            name = f'calibration-{offset}'
+            key = f'saved:experiment/{name}.json'
+            self.apply({'op':'history_save_as','name':name,'location':'experiment'},
+                       lambda s:s.get('active_history')==key)
+            keys.append(key)
+        self.service.close()
+        self.service = Spectrometer(demo=True,data_dir=self.tmp.name)
+        state = self.start()
+        self.assertTrue(set(keys).issubset({entry['id'] for entry in state['history']}))
+        for key, calibration_id in zip(keys, ids):
+            self.apply({'op':'history_load','id':key},
+                       lambda s:(s['record']['calibration'] or {}).get('calibration_id')==calibration_id)
 
 if __name__=='__main__':unittest.main()

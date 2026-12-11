@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import math
 import uuid
+from .instrument_profile import calibration_binding_matches
 from .saturation import blocked
 
 
@@ -31,7 +32,8 @@ def matches(reference, record, binding, settings):
         return False
     base = reference['record']
     a, b = reference['settings'], settings
-    return (reference['binding'] == binding and a['roi'] == b['roi'] and a['controls'] == b['controls']
+    return (calibration_binding_matches(reference.get('binding'), binding)
+            and a['roi'] == b['roi'] and a['controls'] == b['controls']
             and all(a['processing'][k] == b['processing'][k] for k in ('linearize','gain_r','gain_g','gain_b'))
             and base['pixel'] == record['pixel']
             and base['dark_correction']['metadata']['id'] == (record['dark_correction']['metadata'] or {}).get('id'))

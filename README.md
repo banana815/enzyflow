@@ -3,7 +3,7 @@
 ESP32-S3 / MicroPython 1.27 实验项目：三丝杆 RS485 电机调试、AS7341 遮挡检测，
 以及独立运行在电脑上的 USB 摄像头式光谱仪。
 
-## 电机与光谱仪独立运行（2026-11-13）
+## 本机服务与一体化实验平台
 
 两个控制台使用独立 Python 进程、HTTP 端口、页面与设备生命周期。光谱仪页面不会申请电机控制权、连接串口或启动电机线程；电机服务不加载光谱仪或 NumPy/OpenCV。两者可分别启动，也可同时运行。
 
@@ -13,7 +13,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r webcontrol/requirements.txt
 ./start-control.sh         # 电机：http://127.0.0.1:8765/
 ./start-spectrometer.sh    # 光谱仪：http://127.0.0.1:8766/
+./start-platform.sh        # 一体化平台：http://127.0.0.1:8770/（独立 worktree/端口）
 ```
+
+一体化平台把电机、光谱仪和 BTB/脲酶数据处理放在三个页面中，使用独立的
+`webcontrol/runtime/platform/`，不替换也不停止上面两个旧服务。详见
+[平台说明](docs/platform.md)。
 
 只用电机：安装 `webcontrol/requirements-motor.txt`；只用网页光谱仪：安装 `webcontrol/requirements-spectrometer.txt`。两个脚本都支持 `--demo`、`--no-browser`、`--port`。旧版合并服务仍在运行时，启动器会提示退出旧服务或换端口，不会误用旧页面。迁移前请先正常停止任务、结束光谱记录并断开设备，再退出旧进程。
 
@@ -47,7 +52,7 @@ python3 -m venv .venv
 
 ## 从这里开始
 
-**当前交接状态（2026-11-10）：** 已修复当前 USB 转串口设备的识别及板端读取警告污染协议的问题，
+**历史交接记录（2026-11-10）：** 已修复当前 USB 转串口设备的识别及板端读取警告污染协议的问题，
 实机启动握手与连续 10 次状态查询通过；已增加多轴并行定位与安全区外向内恢复，新增运动功能尚未实机试跑。另已增加双注射器恒速推进（内径19.22mm，A/B独立速率、默认每支1mL/min），需输入本次剩余推杆行程；实际流量尚未校准。已增加三轴软件急停锁存与指定坐标连续复位（默认30rpm，各轴整段移动、分别到位停止），运动中急停和高速回程尚待带载验收。见[当前历史与下次测试计划](当前历史与下次测试计划.md)。
 日常使用不需要运行 Thonny。
 
@@ -57,6 +62,7 @@ python3 -m venv .venv
 | Thonny 交互调试 | 打开 [`firmware/motor_debug.py`](firmware/motor_debug.py)，按 F5 | [三轴参数与 Thonny 手册](docs/motor.md) |
 | AS7341 采集 | 板端 [`firmware/main.py`](firmware/main.py) 自动启动 | [固件与接线](docs/firmware.md) |
 | 网页光谱仪 | `./start-spectrometer.sh` | [网页使用手册](docs/web-control.md#usb-spectrometer-web) |
+| 一体化实验平台 | `./start-platform.sh` | [平台说明](docs/platform.md) |
 | 原电脑端光谱仪 CLI | `cd spectrometer && ./run.sh run` | [光谱仪手册](spectrometer/README.md) |
 | 离线检查固件 | `python tools/test_firmware.py` | [测试说明](tests/README.md) |
 | 检查网页控制服务 | `python -m unittest discover -s tests/webcontrol -v` | [测试说明](tests/README.md) |
@@ -85,31 +91,29 @@ Thonny 交互保留 6 rpm。当前 4 mm/圈配置每段 0.1–1 mm，较长定�
 ## 代码布局
 
 ```text
-firmware/                  ESP32 部署源；相对路径对应板上路径
+firmware/                  ESP32-S3 / MicroPython 部署源
   main.py                  AS7341 自动启动入口
-  motor_debug.py           三轴交互调试入口（手动运行）
-  lib/enzyflow/            采集应用、运动保护、总线与网页控制协议
-  lib/                     传感器驱动与旧导入兼容层
-webcontrol/                独立电机/光谱仪 HTTP 服务、串口会话与静态网页
-start-control.sh           电机网页启动入口（8765）
-start-spectrometer.sh      光谱仪网页启动入口（8766）
-spectrometer/              电脑端光谱仪及其独立测试
-tests/firmware/           固件离线测试（模拟串口，不连接设备）
-tests/webcontrol/          网页服务、会话与 HTTP 离线测试
-tools/                     测试入口、Thonny 维护工具、受监督调试模板
-docs/                      当前手册、数据格式与历史记录
-backups/                   板端备份与 SHA256 清单
-archive/                   历史代码和一次性迁移脚本
+  motor_debug.py           三轴交互调试入口
+  lib/enzyflow/            采集、运动安全、总线与板端控制协议
+webcontrol/                电脑端 HTTP 服务与静态页面
+  static/                  电机、光谱仪及一体化平台前端
+spectrometer/              独立电脑端光谱仪 CLI、处理代码与测试
+start-control.sh           电机控制台（默认 8765）
+start-spectrometer.sh      光谱仪控制台（默认 8766）
+start-platform.sh          一体化实验平台（默认 8770）
+tests/                     固件、网页服务和平台离线测试
+tools/                     测试入口、板端维护和诊断工具
+docs/                      当前使用手册、架构说明与历史记录
+backups/                   开发板备份与校验清单
+archive/                   历史代码和一次性迁移资料
+Archive/                   光谱参考图等静态资源
 ```
 
-顶层 `lib` 是指向 `firmware/lib` 的兼容符号链接；部署以 `firmware/` 为准。
-`MicroPython1.27.bin` 为保留的固件二进制；`vbnet_source/` 是旧源码预留目录。
+`firmware/` 是开发板部署源；`webcontrol/` 在电脑端运行，包含独立电机、光谱仪服务及整合平台。三个启动脚本分别使用 8765、8766、8770 端口，均可使用 `--demo` 进行模拟演示。原光谱仪 CLI 保留在 `spectrometer/`。
 
-网页控制链为 `浏览器 → 本机 HTTP 服务 → USB → motor_web → motor_safety → motor_bus → UART1`。
-Thonny 控制链仍为 `motor_debug → motor_console → motor_safety → motor_bus → UART1`。
-两个网页服务均仅监听 `127.0.0.1`，默认端口为电机 `8765`、光谱仪 `8766`，无需外网和前端构建。
-`motor_config.py` 仅保留历史单轴兼容函数，**不是当前三轴配置入口**。
-开机 `main.py` 仍启动 AS7341；网页连接时中断采集并进入电机服务。两种模式不同时运行。
+顶层 `lib` 是指向 `firmware/lib` 的兼容符号链接，部署以 `firmware/` 为准。`MicroPython1.27.bin` 为保留的固件二进制；`vbnet_source/` 是旧源码预留目录。历史代码与实机备份分别保存在 `archive/` 和 `backups/`，不要将它们当作当前运行入口。
+
+网页控制链为 `浏览器 → 本机 HTTP 服务 → USB → motor_web → motor_safety → motor_bus → UART1`。Thonny 交互链仍为 `motor_debug → motor_console → motor_safety → motor_bus → UART1`。三个网页服务默认仅监听 `127.0.0.1`；它们不需要外网访问，也不需要前端构建。
 
 ## 验证与记录
 
@@ -127,3 +131,8 @@ python -m unittest discover -s tests/webcontrol -v
 [2026-11-04 调试记录](docs/motor-session-20261104.md)。没有进行全行程撞限位或安全急停验证。
 AS7341 既有验证及光谱仪光路限制分别见[固件说明](docs/firmware.md)和
 [光谱仪概览](docs/spectrometer.md)。所有文档入口见[文档索引](docs/README.md)。
+
+
+## 贡献者
+
+感谢参与 Enzyflow 开发、测试与维护的贡献者，名单见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。

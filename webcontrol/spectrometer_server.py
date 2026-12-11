@@ -88,9 +88,16 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--demo", action="store_true", help="模拟光谱仪，绝不访问硬件")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--replace", action="store_true", help="先停止同一端口的旧光谱仪服务")
     options = parser.parse_args(argv)
     if not 1024 <= options.port <= 65535:
         parser.error("端口必须在 1024–65535。")
+    if options.replace:
+        from .spectrometer_restart import stop_previous
+        try:
+            stop_previous(options.port)
+        except (OSError, RuntimeError) as exc:
+            parser.exit(1, f"{exc}\n")
     spectrometer = Spectrometer(demo=options.demo)
     server = None
     try:

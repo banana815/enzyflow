@@ -15,6 +15,7 @@ from webcontrol.controller import Controller
 from webcontrol.demo import DemoTransport
 from webcontrol.server import LocalServer
 from webcontrol.spectrometer import Spectrometer
+from webcontrol.spectrometer_restart import stop_previous
 from webcontrol.spectrometer_server import SpectrometerServer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +115,13 @@ class ServiceIsolationTests(unittest.TestCase):
         self.spectrum.server_close()
         self.assertEqual(request(self.motor, 'GET', '/api/state')[0], 200)
         self.assertEqual(request(self.motor, 'POST', '/api/claim', {'client_id': 'test'})[0], 202)
+
+    def test_restart_refuses_motor_port_before_inspecting_processes(self):
+        with patch('webcontrol.spectrometer_restart._run') as run:
+            with self.assertRaisesRegex(RuntimeError, '其他服务'):
+                stop_previous(self.motor.server_port)
+            run.assert_not_called()
+        self.assertEqual(request(self.motor, 'GET', '/api/health')[0], 200)
 
     def test_stopping_motor_keeps_spectrum_alive(self):
         self.motor.shutdown()

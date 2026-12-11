@@ -4,7 +4,7 @@ import math
 import time
 import uuid
 
-from .controller import blank_axes
+from .controller import MAX_PUMP_FLOW_4MM_ML_MIN, SYRINGE_AREA_MM2, blank_axes, pump_axis_flow_limit
 from .transport import DeviceError
 
 
@@ -20,8 +20,10 @@ class DemoTransport:
 
     def connect(self):
         self.session = "demo-" + uuid.uuid4().hex
-        self.state = {"axes": blank_axes(), "counts": {"1": 0, "2": 0, "3": 0},
+        counts = dict(self.state["counts"]) if self.state else {"1": 0, "2": 0, "3": 0}
+        self.state = {"axes": blank_axes(), "counts": counts,
                       "configured": False, "long_id": 1, "margin_mm": 10.0,
+                      "pump_max_flow_4mm_ml_min": MAX_PUMP_FLOW_4MM_ML_MIN,
                       "rpm_min": 3, "rpm_max": 30, "feedback_cached": True, "capabilities": ["recover", "jog_group", "pump", "pump_rates", "pump_segments", "emergency_stop", "continuous_reset", "continuous_move", "stop_preserve", "drive_restore", "graceful_shutdown"], "pump": None, "reset": None}
         return copy.deepcopy(self.state)
 
@@ -66,7 +68,7 @@ class DemoTransport:
         elif op == "reset_heartbeat":
             self.reset_heartbeat = self.clock()
         elif op == "pump_start":
-            area = math.pi * (19.22/2)**2
+            area = SYRINGE_AREA_MM2
             members = []
             if args.get("confirmed") is not True or len(args.get("items", [])) != 2:
                 raise DeviceError("请确认注射参数。")
@@ -77,12 +79,15 @@ class DemoTransport:
                     raise DeviceError("只能用已标定的短轴注射。")
                 flow = item.get("flow_ml_min",1.0)
                 rpm = flow*1000/area/axis["lead_mm"]
-                if isinstance(flow,bool) or not math.isfinite(flow) or not 0.1 <= rpm <= 2:
+                segments = item.get("segments")
+                rates = [s["flow_ml_min"] for s in segments] if segments else [flow]
+                low = 0.1 * axis["lead_mm"] * area / 1000
+                high = pump_axis_flow_limit(self.state, axis["lead_mm"])
+                if any(isinstance(rate, bool) or not low <= rate <= high for rate in rates):
                     raise DeviceError("注射速率超出范围。")
                 start = axis["position_mm"]
                 room = axis["max_mm"]-start if direction > 0 else start-axis["min_mm"]
                 distance = min(item["remaining_mm"]-1, room-0.5)
-                segments = item.get("segments")
                 if segments:
                     distance = sum(s["distance_mm"] for s in segments)
                 if distance < 0.5:
@@ -150,6 +155,8 @@ class DemoTransport:
         elif op == 'shutdown':
             self.request('lock')
             self.state['shutdown_ready'] = True
+        elif op == "status" and self.state["configured"]:
+            self.state["last_feedback_ms"] = int(self.clock() * 1000)
         elif op in ("lock", "stop_motion"):
             self.state["stopped_axes"] = copy.deepcopy(self.state["axes"]) if all(a["anchored"] for a in self.state["axes"]) else None
             if self.state.get("reset"):
@@ -222,6 +229,8 @@ class DemoTransport:
                 member.update(position_mm=member["start_mm"]+member["direction"]*travelled,
                               volume_ml=travelled*area/1000, progress=travelled/member["distance_mm"])
                 axis = self._axis(member["axis"])
+                delta = member["position_mm"] - axis["position_mm"]
+                self.state["counts"][str(axis["id"])] += round(delta * axis["forward_sign"] * 51200 / axis["lead_mm"])
                 axis["position_mm"] = member["position_mm"]
                 if not segmented and travel >= member["distance_mm"]:
                     pump.update(active=False, state="已到达设定行程，停止两支注射器")

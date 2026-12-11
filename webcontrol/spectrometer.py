@@ -18,6 +18,7 @@ import time
 import uuid
 from urllib.parse import quote
 from . import saturation
+from .instrument_profile import calibration_binding_matches
 
 if sys.platform == 'win32':
     from . import windows_camera
@@ -28,6 +29,8 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'spectrometer/runtime/web'
 USB_ID = '0c68:6464'
+SCAN_POINT_SAMPLES = 3
+SCAN_AVERAGE_FRAMES = 16
 
 
 def modules():
@@ -36,6 +39,21 @@ def modules():
     import cv2
     import numpy as np
     return camera, calibration, config, roi, spectrum, recording, cv2, np
+
+
+def _mean_curve(values):
+    """Reduce a stored dark frame to one count value per ROI pixel."""
+    import numpy as np
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim == 1:
+        return array.tolist()
+    if array.ndim == 3:
+        return array.mean(axis=(0, 2)).tolist()
+    if array.ndim == 2:
+        if array.shape[-1] in (3, 4) and array.shape[0] > 4:
+            return array.mean(axis=-1).tolist()
+        return array.mean(axis=0).tolist()
+    return []
 
 
 def eligible(device):
@@ -55,7 +73,13 @@ def identity(device):
 
 
 def select_camera(devices, selected):
-    matches = [d for d in devices if eligible(d) and identity(d) == selected]
+    # Browsers may send the complete device record (path, driver, dimensions).
+    # Compare only the stable identity fields so extra display metadata cannot
+    # turn a valid selection into a false mismatch.
+    if not isinstance(selected, dict):
+        raise ValueError('光谱仪身份缺失、改变或存在多个相同设备；请重新扫描选择。')
+    wanted = {key: selected.get(key) for key in ('vid_pid', 'by_id', 'name')}
+    matches = [d for d in devices if eligible(d) and identity(d) == wanted]
     if len(matches) != 1:
         raise ValueError('光谱仪身份缺失、改变或存在多个相同设备；请重新扫描选择。')
     return matches[0]
@@ -70,14 +94,17 @@ def macos_backend():
 
 
 class Spectrometer:
-    def __init__(self, demo=False, data_dir=DATA):
+    def __init__(self, demo=False, data_dir=DATA, archive_root=None, *, default_average=None):
         self.demo = demo
         self.data_dir = Path(data_dir)
+        self.archive_root = Path(archive_root) if archive_root is not None else None
+        self.default_average = default_average
         self.lock = threading.Lock()
         self.commands = queue.Queue(maxsize=16)
         self.stop_event = threading.Event()
         self.thread = None
         self.preview = None
+        self._scan_capture = None
         self.exports = {}
         self.state = dict(status='disconnected', connected=False, demo=demo,
                           device=None, record=None, profile=None, lamp=None, calibration_report=None, dark={'status':'none','message':'尚未采集暗场'}, error=None, message='光谱仪未连接', files={})
@@ -112,8 +139,12 @@ class Spectrometer:
             result = copy.deepcopy(self.state)
         if result.get('frame_time'):
             result['age_ms'] = round((time.monotonic()-result['frame_time'])*1000)
-        result.pop('frame_time', None)
+        result['frame_monotonic_s'] = result.pop('frame_time', None)
         return result
+
+    def scan_snapshot(self):
+        with self.lock:
+            return self.state['connected'], copy.deepcopy(self._scan_capture)
 
     def devices(self):
         if self.demo:
@@ -149,8 +180,8 @@ class Spectrometer:
                 if self.thread and self.thread.is_alive():
                     self.state.update(status='stopping', message='正在释放光谱仪')
         elif op in {'roi', 'auto_roi', 'processing', 'zero', 'clear_zero', 'exposure', 'calibrate', 'clear_calibration', 'save', 'absorbance_save', 'saturation_settings', 'record_start', 'record_stop', 'dark_start', 'dark_clear', 'dark_save', 'dark_reset',
-                    'history_load', 'history_roi', 'history_peaks', 'roi_save', 'roi_reset',
-                    'peaks_save', 'peaks_reset', 'exposure_auto', 'lamp_capture', 'lamp_calibrate', 'profile_restore', 'halogen_capture',
+                    'history_load', 'history_save_as', 'history_roi', 'history_peaks', 'roi_save', 'roi_reset',
+                    'peaks_save', 'peaks_reset', 'exposure_auto', 'lamp_capture', 'lamp_calibrate', 'profile_restore', 'halogen_capture', 'halogen_cancel',
                     'capillary_begin', 'capillary_ping', 'capillary_collect', 'capillary_end'}:
             with self.lock:
                 if (not self.state['connected'] or self.stop_event.is_set() or
@@ -206,6 +237,8 @@ class Spectrometer:
                     source = camera.CameraSource(path)
                 device_info = dict(source.info, **identity(device), node=device.path)
             processing = config.ProcessingConfig()
+            if self.default_average is not None:
+                processing.buffer_size = self.default_average
             processor = spectrum.SpectrumProcessor(processing)
             region = cal = lamp = halogen = saved_lamp = None
             from .signal_roi import SignalRoiFinder
@@ -225,13 +258,15 @@ class Spectrometer:
                 exposure.update(value=source.get_exposure(), auto=controls.get('auto_exposure', {}).get('value') == 3)
             binding = {k: device_info.get(k) for k in ('vid_pid', 'by_id', 'name', 'width', 'height')}
             from .calibration_history import CalibrationHistory, encode_dark, decode_dark
-            archive_dir = (ROOT / 'spectrometer/calibration-history' / calibration_dir.relative_to(self.data_dir)
-                           if self.data_dir == DATA else None)
+            archive_root = self.archive_root or (ROOT / 'spectrometer/calibration-history'
+                                                if self.data_dir == DATA else None)
+            archive_dir = (archive_root / calibration_dir.relative_to(self.data_dir)
+                           if archive_root is not None else None)
             history = CalibrationHistory(calibration_dir, binding, self.demo, archive_dir=archive_dir)
             cal_path = calibration_dir / ('demo-calibration.json' if self.demo else 'calibration.json')
             if cal_path.exists():
                 saved = json.loads(cal_path.read_text(encoding='utf-8'))
-                if saved.get('binding') == binding:
+                if calibration_binding_matches(saved.get('binding'), binding):
                     cal = calibration.Calibration.from_dict(saved['calibration'])
                     saved_lamp = saved.get('lamp')
                     self._update(calibration_report=saved.get('report'), wavelength_calibration={'saved':True,'path':str(cal_path),'id':cal.calibration_id}, saved_lamp=saved_lamp)
@@ -241,7 +276,7 @@ class Spectrometer:
             if halogen_source.exists():
                 try:
                     candidate = json.loads(halogen_source.read_text(encoding='utf-8'))
-                    if candidate['schema']==1 and candidate['binding']==binding:
+                    if candidate['schema']==1 and calibration_binding_matches(candidate.get('binding'), binding):
                         standalone_halogen = candidate
                 except (ValueError, KeyError, TypeError):
                     self._update(error='保存的卤素灯参考文件无效')
@@ -267,13 +302,17 @@ class Spectrometer:
             profile = {'schema':1,'binding':binding,'settings':None,'dark':None}
             initial_save = not guided and not profile_path.exists()
             history_key = None
+            scan_token = None
+            scan_expected_history = scan_history_id = scan_load_error = None
+            scan_job = None
             working_dark = None
             dark_pending = False
             dark_reset = False
             decoded_dark = None
 
             def refresh_history():
-                self._update(history=history.scan(), active_history=history_key)
+                self._update(history=history.scan(), active_history=history_key,
+                             history_save_directory=str(history.snapshot_directory.absolute()))
 
             def apply_wave(wave):
                 nonlocal cal, lamp, saved_lamp
@@ -343,6 +382,9 @@ class Spectrometer:
                 return {'roi':dict(zip(('x','y','w','h'),region.as_tuple())),
                         'processing':copy.deepcopy(vars(processing)), 'controls':hardware_controls()}
 
+            def selected_dark():
+                return working_dark if working_dark is not None else (None if dark_reset else profile.get('dark'))
+
             def persist_profile(dark_update=False, dark_value=None):
                 nonlocal profile
                 updated = copy.deepcopy(profile)
@@ -357,7 +399,7 @@ class Spectrometer:
             def activate_saved_dark():
                 nonlocal dark_controls
                 nonlocal decoded_dark
-                d = working_dark if working_dark is not None else (None if dark_reset else profile.get('dark'))
+                d = selected_dark()
                 current_roi = dict(zip(('x','y','w','h'),region.as_tuple()))
                 if dark_matches(d,binding,current_roi,vars(processing),hardware_controls()):
                     metadata = copy.deepcopy(d['metadata'])
@@ -373,6 +415,7 @@ class Spectrometer:
                     dark_controls=copy.deepcopy(metadata['controls'])
                     self._update(dark={'status':'ready','count':metadata['frames'],'total':metadata['frames'],
                         'metadata':metadata,'savable':dark_pending,
+                        'background_curve':_mean_curve(background),
                         'message':'已应用匹配的暗场'})
                     return True
                 if d:
@@ -400,7 +443,12 @@ class Spectrometer:
                     restore_controls(source,desired)
                 if not archived:
                     profile = saved
-                processing=config.ProcessingConfig(**settings['processing'])
+                processing_settings = dict(settings['processing'])
+                if self.default_average is not None:
+                    # The console's averaging setting also applies to restored backgrounds.
+                    processing_settings['buffer_size'] = (processing.buffer_size if archived
+                                                          else saved['settings']['processing']['buffer_size'])
+                processing = config.ProcessingConfig(**processing_settings)
                 processor=spectrum.SpectrumProcessor(processing)
                 region=roi.Roi(**settings['roi'])
                 roi_finder = None
@@ -442,7 +490,17 @@ class Spectrometer:
             preview_at = 0.0
             photometry = None
             halogen_job = frame_reference = None
+            reference_pinned = False
             scan_id, scan_until = None, 0.0
+
+            def normalize_record(reference, record, applied):
+                try:
+                    return compare(reference, record, binding, applied)
+                except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
+                    if scan_token is None:
+                        raise
+                    return {'active': False, 'message': '无法归一化，已保留原始光谱：'+str(exc)}
+
             while not self.stop_event.is_set():
                 if scan_id is not None and time.monotonic() >= scan_until:
                     scan_id = halogen_job = None
@@ -457,6 +515,12 @@ class Spectrometer:
                 if command:
                     try:
                         op = command['op']
+                        if op == 'halogen_cancel':
+                            if halogen_job and halogen_job['capture_id'] == command.get('capture_id') and command.get('capture_id'):
+                                halogen_job = None
+                                self._update(halogen_capture={'status':'error','message':'位置状态已改变，采集取消',
+                                                             'capture_id':command['capture_id']})
+                            continue
                         if scan_id is not None and op not in ('capillary_ping','capillary_collect','capillary_end'):
                             raise ValueError('毛细管联动正在使用光谱仪')
                         if halogen_job is not None and op not in ('capillary_ping','capillary_end'):
@@ -465,7 +529,7 @@ class Spectrometer:
                             if op in ('lamp_capture','lamp_calibrate','peaks_save','halogen_capture','save','absorbance_save','capillary_begin','capillary_collect'):
                                 raise ValueError('请先选择采样范围，再采集灯谱或参考')
                         if recording_path is not None and op in {
-                            'exposure_auto','exposure','dark_reset','history_load','history_roi',
+                            'exposure_auto','exposure','dark_reset','history_load','history_save_as','history_roi',
                             'history_peaks','roi_reset','peaks_reset','peaks_save','halogen_capture','capillary_begin'
                         }:
                             raise ValueError('请先结束连续记录')
@@ -532,13 +596,42 @@ class Spectrometer:
                             invalidate_dark('当前暗场已重置，历史文件仍可选择')
                             refresh_history()
                             self._update(history_message='')
+                        elif op == 'history_save_as':
+                            if not roi_ready or roi_finder is not None:
+                                raise ValueError('请先确定采样范围')
+                            dark = selected_dark()
+                            if cal is None and dark is None:
+                                raise ValueError('请先载入或完成暗场或波长标定')
+                            wave = (dict(binding=binding,calibration=cal.to_dict(),
+                                         report=cal.verification,lamp=saved_lamp) if cal else None)
+                            reference = None
+                            if dark and reference_matches(frame_reference, record, binding, settings_now()):
+                                reference = frame_reference
+                            data = dict(schema=1,binding=binding,settings=settings_now(),dark=dark,
+                                        roi_saved=True,wavelength=wave,reference=reference)
+                            history_key, name = history.save_snapshot(data,command.get('name',''),command.get('location'))
+                            refresh_history()
+                            self._update(history_message='已另存校正：'+name)
                         elif op == 'history_load':
                             chosen = command.get('id')
+                            scan_token = command.get('scan_token')
+                            sample_count = command.get('scan_samples')
+                            scan_job = None
+                            with self.lock:
+                                self._scan_capture = None
+                            if sample_count is not None:
+                                if (scan_token is None or type(sample_count) is not int
+                                        or not 1 <= sample_count <= SCAN_POINT_SAMPLES):
+                                    raise ValueError('无效的测点采样次数')
+                                scan_job = {'total':sample_count, 'samples':[], 'sampler':None}
+                            scan_expected_history = chosen if scan_token is not None else None
+                            scan_history_id = scan_load_error = None
+                            if scan_token is not None:
+                                processor.clear_buffer()
                             saved = history.read(chosen)
                             waveform = saved.get('wavelength')
                             if saved.get('dark',{}) and saved['dark'].get('image'):
                                 decode_dark(saved['dark'],binding)
-                            history_key = chosen
                             working_dark = saved.get('dark')
                             dark_pending = False
                             dark_reset = working_dark is None
@@ -546,6 +639,14 @@ class Spectrometer:
                             restore_profile(use_dark_settings=use_original_dark,saved=saved)
                             apply_wave(waveform)
                             halogen = saved.get('reference')
+                            reference_pinned = halogen is not None and command.get('strict_reference') is True
+                            if scan_token is not None:
+                                processor.clear_buffer()
+                                if reference_pinned:
+                                    scan_history_id = chosen
+                                else:
+                                    scan_load_error = '所选记录没有清水 I₀'
+                            history_key = chosen
                             refresh_history()
                             self._update(history_message='已载入所选校正记录'+
                                          ('；暗场保存在文件中，但当前未应用' if working_dark and dark_controls is None else ''))
@@ -600,7 +701,7 @@ class Spectrometer:
                                 if command.get('draft') is not True:
                                     persist_profile()
                         elif op == 'processing':
-                            n = command.get('average', 8)
+                            n = command.get('average', self.default_average or 8)
                             if type(n) is not int or not 1 <= n <= 100:
                                 raise ValueError('平均帧数必须为 1–100')
                             if any(type(command.get(k)) is not bool for k in ('smooth','hold')):
@@ -667,6 +768,19 @@ class Spectrometer:
                             elif command.get('confirmed') is not True:
                                 raise ValueError('请确认当前为空白光路、无样品的卤素灯参考')
                             current_settings = settings_now()
+                            new_baseline_name = command.get('new_baseline_name') if op == 'halogen_capture' else None
+                            if new_baseline_name is not None:
+                                if not isinstance(new_baseline_name, str) or not new_baseline_name.strip():
+                                    raise ValueError('请填写新基线名称')
+                                dark = selected_dark()
+                                if not dark or not result.dark_metadata or dark['metadata']['id'] != result.dark_metadata['id']:
+                                    raise ValueError('请先采集并应用匹配的暗场，再新建基线')
+                                archive_wave = (dict(binding=binding,calibration=cal.to_dict(),
+                                                     report=cal.verification,lamp=saved_lamp) if cal else None)
+                                baseline_data = dict(schema=1,binding=binding,settings=copy.deepcopy(current_settings),
+                                                     dark=dark,roi_saved=True,wavelength=archive_wave)
+                            else:
+                                baseline_data = None
                             if current_settings['controls'].get('auto_exposure') != 1:
                                 raise ValueError('请先应用手动曝光')
                             if dark_controls is None or result.dark_profile is None or current_settings['controls'] != dark_controls:
@@ -690,8 +804,11 @@ class Spectrometer:
                             sampler = spectrum.SpectrumProcessor(config.ProcessingConfig(**current_settings['processing']))
                             sampler.set_dark_reference(result.dark_profile,result.dark_metadata,region.x)
                             halogen_job = dict(sampler=sampler, settings=current_settings, attach=attach_to_history,
-                                               count=0, max_ratio=0., raw_max=0, capillary=capillary_point)
-                            progress = {'status':'collecting','count':0,'total':BLANK_FRAMES}
+                                               count=0, max_ratio=0., raw_max=0, capillary=capillary_point,
+                                               baseline_name=new_baseline_name, baseline_data=baseline_data,
+                                               capture_id=command.get('capture_id'))
+                            progress = {'status':'collecting','count':0,'total':BLANK_FRAMES,
+                                        'capture_id':halogen_job['capture_id']}
                             if capillary_point is None:
                                 self._update(halogen_capture=progress)
                             else:
@@ -753,12 +870,12 @@ class Spectrometer:
                                 raise ValueError('拟合在图像范围内不是单调波长，请检查标定点')
                             self.data_dir.mkdir(parents=True,exist_ok=True)
                             write_profile(cal_path,{'binding':binding,'calibration':candidate.to_dict()})
-                            cal = candidate
+                            cal, saved_lamp = candidate, None
                             self._update(calibration_report=None,saved_lamp=None,wavelength_calibration={'saved':cal is not None,'path':str(cal_path),'id':cal.calibration_id if cal else None})
                             self.refresh_files()
                         elif op == 'clear_calibration':
                             cal_path.unlink(missing_ok=True)
-                            cal = None
+                            cal = saved_lamp = None
                             self._update(calibration_report=None,saved_lamp=None,wavelength_calibration={'saved':cal is not None,'path':str(cal_path),'id':cal.calibration_id if cal else None})
                             self.refresh_files()
                         elif op == 'record_start':
@@ -807,6 +924,11 @@ class Spectrometer:
                         else:
                             self._update(error=None, message='已保存单幅吸光度曲线' if op=='absorbance_save' else '已保存采集文件' if op=='save' else '设置已应用')
                     except Exception as exc:
+                        if op == 'history_load' and command.get('scan_token') is not None:
+                            scan_history_id, scan_load_error = None, str(exc)
+                        if op == 'halogen_capture' and command.get('capture_id'):
+                            self._update(halogen_capture={'status':'error','message':str(exc),
+                                                         'capture_id':command['capture_id']})
                         if op == 'capillary_collect' and halogen_job is None and command.get('scan_id') == scan_id:
                             self._update(capillary_capture={'scan_id':scan_id,'position_mm':command.get('position_mm'),
                                          'status':'error','error':str(exc)})
@@ -815,6 +937,7 @@ class Spectrometer:
                         else:
                             self._update(error=str(exc))
                 frame = source.read()
+                captured_at = time.monotonic()
                 if self.stop_event.is_set():
                     break
                 if frame is None:
@@ -904,7 +1027,8 @@ class Spectrometer:
                                         continue
                                     processor.set_dark_reference(background,metadata,region.x)
                                     completed_dark = {'status':'ready','count':total,'total':total,
-                                        'metadata':metadata,'message':'暗场已保存并启用，可打开入光口'}
+                                        'metadata':metadata,'background_curve':_mean_curve(background),
+                                        'message':'暗场已保存并启用，可打开入光口'}
                             else:
                                 self._update(dark={'status':'collecting','count':count,'total':total,'message':'正在平均暗场，请保持遮光'})
                 if initial_save and roi_ready:
@@ -953,18 +1077,33 @@ class Spectrometer:
                                              'total':BLANK_FRAMES,'data':data},error=None)
                             else:
                                 candidate = capture_blank(current,binding,job['settings'],True)
-                                if job['attach']:
+                                saved_id = None
+                                if job['baseline_data'] is not None:
+                                    self._update(halogen_capture={'status':'saving','count':BLANK_FRAMES,
+                                                                 'total':BLANK_FRAMES,'capture_id':job['capture_id']})
+                                    job['baseline_data']['reference'] = candidate
+                                    history_key, name = history.save_snapshot(job['baseline_data'], job['baseline_name'], '.')
+                                    saved_id = history_key
+                                    halogen = candidate
+                                    reference_pinned = True
+                                    refresh_history()
+                                    self._update(history_message='已保存新基线：'+name)
+                                elif job['attach']:
                                     archive_stage('reference', reference=candidate)
                                     halogen = candidate
                                 else:
                                     write_profile(halogen_path,candidate)
                                     standalone_halogen = candidate
+                                    reference_pinned = False
                                 self.refresh_files()
-                                self._update(halogen_capture={'status':'ready','count':BLANK_FRAMES,'total':BLANK_FRAMES},
+                                self._update(halogen_capture={'status':'ready','count':BLANK_FRAMES,'total':BLANK_FRAMES,
+                                                             'capture_id':job['capture_id'],'history_id':saved_id,
+                                                             'frame_seq':seq},
                                              message=f'已保存 {BLANK_FRAMES} 帧平均空白 I₀',error=None)
                             halogen_job = None
                         else:
-                            progress = {'status':'collecting','count':job['count'],'total':BLANK_FRAMES}
+                            progress = {'status':'collecting','count':job['count'],'total':BLANK_FRAMES,
+                                        'capture_id':job['capture_id']}
                             if capillary_point is None:
                                 self._update(halogen_capture=progress)
                             else:
@@ -972,21 +1111,63 @@ class Spectrometer:
                     except Exception as exc:
                         halogen_job = None
                         if capillary_point is None:
-                            self._update(halogen_capture={'status':'error','message':str(exc)},error=str(exc))
+                            self._update(halogen_capture={'status':'error','message':str(exc),
+                                                         'capture_id':job['capture_id']},error=str(exc))
                         else:
                             self._update(capillary_capture={**capillary_point,'status':'error','error':str(exc)},error=str(exc))
                 applied = {'roi':record['roi'],'processing':vars(processing),'controls':dark_controls or {}}
                 frame_reference = halogen or standalone_halogen
-                if (standalone_halogen is not None and halogen is not None
+                if (not reference_pinned and standalone_halogen is not None and halogen is not None
                     and reference_matches(standalone_halogen,record,binding,applied)
                     and (standalone_halogen['created'] > halogen['created']
                          or not reference_matches(halogen,record,binding,applied))):
                     frame_reference = standalone_halogen
-                photometry = compare(frame_reference,record,binding,applied)
+                photometry = normalize_record(frame_reference,record,applied)
                 record['photometry'] = photometry
+                scan_capture = None
+                if scan_token is not None:
+                    scan_metadata = dict(scan_token=scan_token, scan_expected_history_id=scan_expected_history,
+                                         scan_history_id=scan_history_id, scan_load_error=scan_load_error)
+                    record.update(scan_metadata)
+                if scan_job is not None:
+                    conditions = (processor, region.as_tuple(), exposure['value'], id(result.dark_profile))
+                    if scan_job['sampler'] is None or scan_job['conditions'] != conditions:
+                        sample_settings = copy.copy(processing)
+                        sample_settings.buffer_size = SCAN_AVERAGE_FRAMES
+                        sample_settings.hold_peaks = False
+                        sampler = spectrum.SpectrumProcessor(sample_settings)
+                        if result.dark_profile is not None:
+                            sampler.set_dark_reference(result.dark_profile, result.dark_metadata, region.x)
+                        scan_job.update(sampler=sampler, conditions=conditions, ratio=0.0, raw_max=0, luminance=0.0)
+                    sample = scan_job['sampler'].update(pixels, region.x)
+                    scan_job['luminance'] = scan_job['luminance'] + sample.luma
+                    scan_job['ratio'] = max(scan_job['ratio'], record['saturation']['ratio'])
+                    scan_job['raw_max'] = max(scan_job['raw_max'], record['saturation']['raw_max'])
+                    if sample.buffer_len == SCAN_AVERAGE_FRAMES:
+                        sample.wavelengths = result.wavelengths
+                        sample.luma = scan_job['luminance'] / SCAN_AVERAGE_FRAMES
+                        sample.saturated_ratio = scan_job['ratio']
+                        sample.saturated = sample.saturated_ratio >= saturation.MIN_RATIO
+                        averaged = recording.make_record(sample,calibration=cal,roi=region,source_info=device_info,
+                                                         exposure=exposure,seq=seq)
+                        averaged.update(scan_metadata)
+                        averaged['saturation'] = dict(record['saturation'], ratio=sample.saturated_ratio,
+                                                      exceeded=sample.saturated, raw_max=scan_job['raw_max'])
+                        averaged['stats']['low_light'] = scan_job['raw_max'] < 16
+                        reference = frame_reference if scan_history_id is not None else None
+                        averaged['photometry'] = normalize_record(reference,averaged,applied)
+                        scan_job['samples'].append({'record':averaged, 'frame_monotonic_s':captured_at})
+                        scan_capture = {'token':scan_token, 'samples':list(scan_job['samples'])}
+                        # Each sample gets a fresh buffer, even at the same locked position.
+                        scan_job['sampler'] = None
+                        if len(scan_job['samples']) == scan_job['total']:
+                            scan_job = None
+                reference_record = (frame_reference or {}).get('record') or {}
                 self._update(halogen={'saved':frame_reference is not None,'path':str(halogen_path),
                     'created':frame_reference['created'] if frame_reference else None,'id':frame_reference['id'] if frame_reference else None,
-                    'frames':frame_reference['record']['stats']['buffer_len'] if frame_reference else None,
+                    'frames':reference_record.get('stats',{}).get('buffer_len') if frame_reference else None,
+                    'pixel':reference_record.get('pixel'),'wavelength_nm':reference_record.get('wavelength_nm'),
+                    'intensity':reference_record.get('intensity'),
                     'active':photometry['active'],'message':photometry['message']})
                 record['stats']['low_light'] = result.raw_max < 16
                 if recording_path is not None and time.monotonic() >= record_at:
@@ -1005,6 +1186,8 @@ class Spectrometer:
                     if refresh_preview:
                         self.preview = encoded.tobytes() if ok else None
                     self.state.update(status='connected',connected=True,record=record,processing=copy.deepcopy(vars(processing)),frame_time=time.monotonic())
+                    if scan_capture is not None:
+                        self._scan_capture = scan_capture
                     if auto_message is not None:
                         self.state['message'] = auto_message
                     if completed_dark is not None:
@@ -1028,6 +1211,7 @@ class Spectrometer:
                 self.state['recording'] = False
                 self.state['halogen_capture'] = None
                 self.state['capillary_capture'] = None
+                self._scan_capture = None
                 self.state['lamp'] = None
                 self.state['dark'] = {'status':'none','message':'已断开；保存的校准保留，下次连接自动恢复'}
                 if self.state['status'] != 'error':

@@ -61,7 +61,8 @@ class MotorBus:
     MAX_PULSES = 12800  # 1 mm ONLY when the confirmed lead is 4 mm/revolution.
     SPEED_RPM = 6  # Default retained for the Thonny console and legacy callers.
     MIN_RPM = 3
-    MAX_RPM = 30
+    MAX_RPM = 50
+    PUMP_MAX_RPM = 2.81
     ACCELERATION = 100
 
     def __init__(self, uart, timeout_ms=200, clock=None):
@@ -170,7 +171,7 @@ class MotorBus:
 
         Positive counts use direction 0, negative counts direction 1. This is
         motor rotation, NOT a universal physical forward/backward direction.
-        Only one <=12800-pulse segment is sent, at 3..30 rpm; no retry.
+        Only one <=12800-pulse segment is sent, at 3..50 rpm; no retry.
         """
         _integer(motor_id, 1, 255, "motor_id")
         _integer(signed_pulses, -self.MAX_PULSES, self.MAX_PULSES, "signed_pulses")
@@ -233,11 +234,11 @@ class MotorBus:
             self._busy = False
 
     def _velocity(self, motor_id, signed_rpm):
-        """Private syringe speed mode, limited to 0.1..2 RPM, IEEE754 big endian."""
+        """Bounded syringe speed mode using big-endian IEEE754 RPM."""
         import math
         if (isinstance(signed_rpm, bool) or not isinstance(signed_rpm, (float, int))
-                or not math.isfinite(signed_rpm) or not 0.1 <= abs(signed_rpm) <= 2.0):
-            raise ValueError('Syringe speed must be finite and within 0.1..2 RPM')
+                or not math.isfinite(signed_rpm) or not 0.1 <= abs(signed_rpm) <= self.PUMP_MAX_RPM):
+            raise ValueError('Syringe speed must be finite and within 0.1..%s RPM' % self.PUMP_MAX_RPM)
         self._command_ack(motor_id, 0xF1,
                           [0 if signed_rpm > 0 else 1, self.ACCELERATION] + list(struct.pack('>f', abs(signed_rpm))))
 
