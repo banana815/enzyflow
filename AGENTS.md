@@ -36,3 +36,11 @@ Prefer short, imperative commit subjects such as `Fix spectrometer reconnect`. I
 ## Local Configuration
 
 Keep virtual environments, `webcontrol/runtime/`, and `spectrometer/runtime/` out of commits. Preserve loopback binding, standalone service isolation, and firmware motion safeguards.
+
+## Documentation Source of Truth
+
+- `README.md` is the project landing page and quick-start guide; keep it concise and link to detailed manuals.
+- `docs/project-overview.md` summarizes the course report, system architecture, reported experimental results, and scientific limitations. Keep report-derived measurements clearly distinguished from current software defaults and newly executed tests.
+- `docs/platform.md`, `docs/web-control.md`, `docs/motor.md`, `docs/firmware.md`, and `docs/spectrometer.md` are operational references for their respective paths. Avoid duplicating device limits and safety procedures across documents.
+- Dated handoff/debug records are historical evidence, not live device state. Do not describe a historical status as current without rechecking the device and current code.
+- Test documentation should describe commands and coverage. Do not carry forward old pass counts as current results unless the exact tests were rerun on the current commit.

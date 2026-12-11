@@ -9,6 +9,7 @@
 | 检查固件逻辑 | `python tools/test_firmware.py` | 否；标准Python与模拟总线 |
 | 检查网页控制服务 | `python -m unittest discover -s tests/webcontrol -v` | 否；模拟设备及本机 HTTP 测试 |
 | 网页操作丝杆 | 根目录双击 `启动三轴控制台.desktop`，或 `./start-control.sh` | 是；需确认对应关系、尺量标定后才运动 |
+| 运行一体化平台 | `./start-platform.sh` | 是；使用 8770 端口，启动前核对设备和位置基准 |
 | Thonny 交互调试 | F5运行 `firmware/motor_debug.py` | 是；按提示确认后才运动 |
 | 备份或部署 | `board_tool.py` | 是；借用已连接的Thonny后端 |
 
@@ -20,12 +21,12 @@
 后者在默认 `http://127.0.0.1:8765/` 启动或复用本机服务并打开浏览器；启动本身不下发运动。
 日常不需要Thonny。若它正在占用串口，先手动选择“运行 → 断开”；
 可选参数`--handoff-thonny`才会调用旧会话交接工具，保留编辑器和未保存内容。
-当前实机握手待修复，见[下次测试计划](../当前历史与下次测试计划.md)。
+实机连接状态会随设备、固件和串口环境变化；历史排错记录见[测试计划与历史记录](../当前历史与下次测试计划.md)，不能代替本次启动时的设备检查。
 
 ```bash
 ./start-control.sh
 # 模拟设备，不打开真实串口，另用端口避免与实机服务混淆
-./start-control.sh --demo --port 8766
+./start-control.sh --demo --port 8767
 ```
 
 服务只有一个设备执行 worker，网页通过固定命令接口操作，不能提交任意 REPL 或原始电机报文。
@@ -34,24 +35,26 @@
 
 ## 通过 Thonny 维护 ESP32
 
-`board_tool.py` 在电脑上运行，使用本机 Thonny Python：
-`/home/orange/.local/opt/thonny/bin/python3.10`。它要求恰好一个 ESP32 后端，连接端口
-固定为 `/dev/ttyACM0`。先在Thonny选择正确解释器和端口，结束正在执行的动作。
+`board_tool.py` 在电脑上运行，需要使用当前安装的 Thonny Python 环境和已连接的 Thonny 后端。Thonny 的解释器路径及串口名称因操作系统和安装方式而异；下面的 `/path/to/thonny/python` 与 `/dev/ttyACM0` 是需要按本机实际情况替换的示例。运行前先在 Thonny 选择正确解释器和端口，并结束正在执行的动作。
 
 工具有互斥锁：维护操作不能并行。它会中断板端程序，暂时暂停Thonny后端的串口访问，
 执行完成后恢复后端并交回友好REPL。其他采集程序也不能占用同一串口。
 
-以下命令从仓库根目录执行。备份目录名中的时间占位符应替换为唯一名称，不能复用已存在目录。
+以下命令从仓库根目录执行。先设置 Thonny Python 路径，并将备份目录名中的时间占位符替换为唯一名称，不能复用已存在目录。
+
+```bash
+THONNY_PYTHON=/path/to/thonny/python
+```
 
 ```bash
 # 先备份；生成文件副本和manifest.json
-/home/orange/.local/opt/thonny/bin/python3.10 tools/board_tool.py backup backups/manual_before_update_YYYYMMDD_HHMMSS
+$THONNY_PYTHON tools/board_tool.py backup backups/manual_before_update_YYYYMMDD_HHMMSS
 
 # 上传firmware下的.py，写临时文件、校验SHA256后替换；main.py最后安装
-/home/orange/.local/opt/thonny/bin/python3.10 tools/board_tool.py deploy firmware
+$THONNY_PYTHON tools/board_tool.py deploy firmware
 
 # 板端假总线验证：不创建电机UART，不运动
-/home/orange/.local/opt/thonny/bin/python3.10 tools/board_tool.py exec tools/motor_diagnostics/verify_on_board.py
+$THONNY_PYTHON tools/board_tool.py exec tools/motor_diagnostics/verify_on_board.py
 ```
 
 `deploy` 不会自动备份，也不会删除板上其他文件。部署根目录的相对路径直接映射到板上根目录；
@@ -91,7 +94,7 @@
 [`archive/board_migration_20261028.py`](../archive/board_migration_20261028.py)。它会改动开发板
 文件位置并操作AS7341 LED，只保留作历史参考，不作为当前部署或测试步骤。
 
-## 独立光谱仪启动器（2026-11-13）
+## 独立服务与一体化平台
 
 `./start-control.sh` 固定启动电机服务，`./start-spectrometer.sh` 固定启动光谱仪服务。
 底层 `launch_webcontrol.py --service motor|spectrometer` 分别使用默认端口 8765/8766；
